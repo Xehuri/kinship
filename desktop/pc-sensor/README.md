@@ -1,8 +1,8 @@
 # Kinship 采集引擎（PC Sensor）
 
 运行在 Windows 上的 PC 状态采集引擎：采集前台窗口、无人/锁屏状态上报后端；
-另有一组**只在本机内存**的数据预览源（屏幕帧 + OCR、剪贴板、输入活跃度、应用时长），
-在桌面端设置页里展示，不上传服务器。
+另有一组**只在本机内存**的数据预览源（屏幕帧 + UI Automation 结构化文本 + OCR、
+剪贴板、输入活跃度、应用时长），在桌面端设置页里展示，不上传服务器。
 
 > 2026-11-18 起本组件不再是独立应用：它由 **Windows 桌面端**（`desktop/`）以子进程方式内置，
 > 两者通过 **stdin/stdout 行分隔 JSON-RPC** 通讯，**不监听任何本机端口，也没有 `pc_config` 网页**。
@@ -14,7 +14,8 @@
 - 无人检测（空闲超过阈值判定为无人）
 - 屏幕锁屏 / 解锁检测
 - 数据上报（`POST /api/pc/sync`）与 SPA 认证代理（`auth.token`）
-- 本地数据预览（零上传）：屏幕帧 + 变化检测、OCR 文本、剪贴板、输入活跃度、前台应用时间线
+- 本地数据预览（零上传）：事件驱动采集、屏幕帧 + 变化检测、**UI Automation
+  结构化文本**、可切换 OCR 引擎、剪贴板、输入活跃度、前台应用时间线
 - stdio JSON-RPC：配置读写、启停、登录测试、日志尾部、配对、预览数据
 
 ## 运行方式
@@ -50,6 +51,8 @@ python pc_sensor_app.py --stdio --data-dir /tmp/pc-sensor-data
 - 事件：`{"event": "ready", "data": {...}}`（启动就绪）、`{"event": "status", "data": {...}}`（每 2 秒 + 状态变化）
 - 错误码：`unknown_method` / `invalid_params` / `internal`；内部异常不会让进程退出。
 - stdin EOF = 父进程已退出，引擎优雅收尾后退出。
+- **stdout 只允许协议行**：依赖库（uiautomation、onnxruntime）会往 stdout 打日志，
+  `preview/uia.py` 与 `preview/ocr.py` 在导入/推理期间把 `sys.stdout` 临时指向 stderr。
 
 | method | 说明 |
 |--------|------|
@@ -62,6 +65,7 @@ python pc_sensor_app.py --stdio --data-dir /tmp/pc-sensor-data
 | `logs.tail` | 读取运行日志尾部 |
 | `pair.enroll` | 用 8 位配对码换取设备 Token |
 | `preview.status` / `preview.config.set` / `preview.frames` / `preview.frame_image` / `preview.apps` / `preview.clipboard` / `preview.activity` | 本地数据预览 |
+| `preview.uia.test` | 手动读一次当前前台窗口的可访问性树（界面「测试读取 UIA」按钮；返回快照或中文原因） |
 | `shutdown` | 优雅退出 |
 
 桌面端侧实现在 `desktop/src/main/lib/sensor-rpc.ts` 与 `sensor-supervisor.ts`。
@@ -99,28 +103,72 @@ python pc_sensor_app.py --stdio --data-dir /tmp/pc-sensor-data
 预览数据**不进上报链路、不写磁盘、不联网**：只保存在引擎进程内存，桌面端设置页
 「数据预览」分区展示；用户可以关闭总开关或单个数据源。
 
+### 采集模型（借鉴 screenpipe 的取舍）
+
+不是按固定帧率录屏，而是**事件触发的一次采样**，像素只是证据，真正被检索的是同一时刻
+从操作系统读到的结构化文本：
+
+| 触发 | 来源 | 硬度 |
+|------|------|------|
+| `app_switch` | 前台进程变化 | 硬（不受最小间隔限制） |
+| `window_focus` | 同进程窗口标题变化 | 硬 |
+| `clipboard` | 剪贴板新增内容 | 硬 |
+| `typing_pause` | 输入空闲后恢复（`GetLastInputInfo`） | 软（受最小间隔限制） |
+| `visual_change` | 每 3 秒 64×36 灰度探针超过阈值 | 软 |
+| `idle` | 无任何触发时按 `interval_seconds` 兜底 | 硬 |
+| `manual` | 手动 / 接口 | 硬 |
+
+- **文本优先**：先读 UI Automation 可访问性树（应用名 / 窗口标题 / URL / 元素树）；
+  树文本少于 40 字符、终端类应用（Windows Terminal、cmd、PowerShell、WezTerm 等）或
+  读不到树时才回退 OCR。`text_source` 标记 `uia` / `ocr` / `hybrid` / `none`。
+- **同帧配对**：采集前后各取一次焦点窗口，不一致就丢弃文本并在帧上标 `aligned=false`。
+- **内容去重**：软触发的文本 hash 与上一帧相同则不写新帧，事件挂到上一帧（`deduped_hits` 累加）；
+  硬检查点不去重，保证时间线有检查点。
+- **省 CPU**：快速源 2 秒采样、探针 3 秒一次、OCR 最小间隔 8 秒 + 像素指纹缓存。
+
 | 数据源 | 实现 | 默认 |
 |--------|------|------|
-| 屏幕帧 | mss（缺失回退 Pillow ImageGrab），64×36 灰度变化检测 | 开（20 秒一帧） |
-| OCR 文本 | Windows.Media.Ocr（`winsdk`）→ `tesseract` 命令 → 未接入 | 开 |
+| 屏幕帧 | mss（缺失回退 Pillow ImageGrab），64×36 灰度变化检测 | 开 |
+| UI Automation 结构化文本 | `uiautomation` 2.0.29（懒导入、独立工作线程 + 超时隔离） | 开（仅 Windows） |
+| OCR 文本 | 可切换：`auto` / `winsdk` / `tesseract` / `rapidocr` / `off` | 开，`auto` |
 | 前台应用时间线 | 前台窗口轮询，切换与驻留时长 | 开 |
 | 剪贴板文本 | Windows 原生 API；Linux 回退 xclip/wl-paste/xsel | **关**（隐私） |
 | 输入活跃度 | Windows `GetLastInputInfo`，按分钟统计 | 开（非 Windows 不可用） |
+
+### OCR 引擎
+
+| id | 实现 | 说明 |
+|----|------|------|
+| `auto` | 顺序降级 `winsdk → rapidocr → tesseract` | 默认；不可用的引擎自动跳过 |
+| `winsdk` | Windows.Media.Ocr（内置 `winsdk`） | 跟随系统语言包；缺少语言包时给出原因 |
+| `tesseract` | 系统 `tesseract` 命令（`--psm 3`、默认 2 倍灰度放大） | 可用 `PC_SENSOR_TESSERACT` 指定路径；语言默认 `chi_sim+eng` |
+| `rapidocr` | RapidOCR（PP-OCRv4 移动模型，ONNX Runtime CPU，随安装包分发、离线） | 中文界面文本明显优于 tesseract；模型懒加载，首次约 1 秒 |
+| `off` | 关闭 OCR | 只用可访问性树文本 |
+
+选中具体引擎时**不回退**（选了 Tesseract 就一定跑 Tesseract），不可用/失败时在状态里给中文原因。
+OCR 输入优先用「焦点窗口区域 + 原生分辨率」的图（拿不到合理窗口矩形才用全屏），
+`ocr_scale` 可再放大（0 = 引擎默认：tesseract 2.0、其它 1.0）。
 
 ### `preview_config.json`
 
 | 字段 | 默认 | 说明 |
 |------|------|------|
 | enabled | `true` | 是否启用本地预览采集（与上报开关无关） |
-| interval_seconds | `20` | 屏幕帧 + OCR 间隔，5–600 秒 |
-| min_change_ratio | `0.02` | 画面变化阈值（0–1） |
+| capture_mode | `event` | `event` 事件驱动 / `interval` 固定间隔（旧行为） |
+| interval_seconds | `60` | 事件模式=空闲兜底间隔；固定间隔模式=采集间隔，5–600 秒 |
+| min_interval_seconds | `3` | 软触发去抖，1–60 秒 |
+| min_change_ratio | `0.02` | 画面变化探针阈值（0–1） |
 | max_frames | `20` | 内存保留帧数（1–60） |
 | max_clipboard | `30` | 内存保留剪贴板条数（1–100） |
-| sources | screen/ocr/apps/activity=true，clipboard=false | 各源开关 |
+| ocr_engine | `auto` | `auto` / `winsdk` / `tesseract` / `rapidocr` / `off` |
+| ocr_lang | `""` | 空串=引擎默认；如 `chi_sim+eng`、`zh-Hans` |
+| ocr_scale | `0` | OCR 前放大倍率，0=引擎默认，0–3 |
+| sources | screen/ocr/uia/apps/activity=true，clipboard=false | 各源开关 |
+| privacy.skip_processes | `[]` | 命中的进程整帧跳过（如密码管理器），最多 50 个 |
 
-> **OCR 引擎**：Windows 10 1809+ 自带 `Windows.Media.Ocr`，桌面端安装包已内置 `winsdk`，离线可用；
-> 系统缺少语言包时自动降级到 `tesseract`（需自行安装含 `chi_sim`），都没有时桌面端显示「OCR 未接入」并给出原因。
-> 内置 `winsdk` 会让运行时常驻体积增加约 42 MB。
+> 体积说明：内置 `winsdk`（约 42 MiB）+ UI Automation（`uiautomation` + `comtypes`，约 1.8 MiB）
+> + RapidOCR（`onnxruntime` + `opencv-headless` + 模型，约 215 MiB）后，staged 运行时约 295 MiB，
+> 安装包相应变大；这些依赖换来的是「不依赖 OCR 也能读到结构化文本」与「中文 OCR 可切换」。
 
 ## 打包
 
@@ -128,9 +176,16 @@ python pc_sensor_app.py --stdio --data-dir /tmp/pc-sensor-data
 `desktop/resources/pc-sensor/`（`runtime/` = Windows Python 3.11.9 + 固定 wheel，
 `app/` = 本目录源码），再由 `electron-builder` 打进安装包。不再有独立 exe 打包脚本。
 
+依赖钉版本写在 `desktop/scripts/pc-sensor-requirements.txt`（staging 只认 `name==version`），
+`desktop/scripts/verify-pc-sensor-runtime.mjs` 会校验必需资源（UIA DLL、ONNX Runtime、模型文件、cv2）
+与体积区间（30–340 MiB）。
+
 ## 隐私与安全
 
 - 引擎不监听任何端口；全部交互只经父进程的 stdin/stdout。
-- 预览数据零上传、只存内存；剪贴板默认关闭；屏幕帧与 OCR 文本随进程退出消失。
+- 预览数据零上传、只存内存；剪贴板默认关闭；屏幕帧、结构化文本与 OCR 文本随进程退出消失。
+- UI Automation 只读，不点击、不注入；读取带超时与线程隔离，卡住只会丢这一帧。
+- `privacy.skip_processes` 命中时整帧跳过（不采像素、不采文本），状态里计数 `skipped_privacy`。
 - 密码不落盘（DPAPI 密文），Token 不写日志；`auth.token` 只返回内存快照。
+- `comtypes` 的磁盘代码缓存已关闭（`gen_dir = None`），`uiautomation` 的文件日志已关闭（`SetLogFile("")`）。
 - 结束进程只按 PID；不要用 `pkill` / `killall`。

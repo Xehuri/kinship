@@ -3,3 +3,22 @@ Pillow==11.3.0
 psutil==7.2.2
 mss==10.2.0
 winsdk==1.0.0b10
+# UI Automation 结构化文本（可访问性树）。两个 wheel 都是纯 Python，
+# uiautomation 自带 UIAutomationClient DLL，读取树时不需要 VC140 运行库。
+comtypes==1.5.0
+uiautomation==2.0.29
+# 可选 OCR 引擎：RapidOCR（PP-OCRv4 移动模型，模型随 wheel 分发，离线推理）。
+# 依赖体积较大（onnxruntime + opencv-headless 约 160 MiB 解压后），因此
+# verify-pc-sensor-runtime.mjs 的运行时上限从 110 MiB 抬到 360 MiB。
+rapidocr-onnxruntime==1.4.4
+onnxruntime==1.32.0
+numpy==2.4.6
+opencv-python-headless==4.10.0.84
+pyclipper==1.4.0
+shapely==2.2.0
+pyyaml==6.0.3
+tqdm==4.70.1
+six==1.17.0
+flatbuffers==25.12.19
+packaging==26.3
+protobuf==7.36.2

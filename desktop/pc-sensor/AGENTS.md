@@ -13,7 +13,9 @@ Windows 上由桌面端内置的采集引擎：采集前台窗口 / 无人 / 锁
 | `pc_sensor/manager.py` | 采集编排、配置持久化、上传队列驱动 |
 | `pc_sensor/uploader.py` / `transport.py` / `pairing.py` | 后端上报、端点选择、配对 |
 | `pc_sensor/window_tracker.py` / `idle_tracker.py` / `secret_store.py` | 前台窗口 / 空闲锁屏 / DPAPI |
-| `pc_sensor/preview/` | 本地预览（截屏、OCR、剪贴板、活跃度、应用时间线），零上传、只存内存 |
+| `pc_sensor/preview/` | 本地预览（截屏、UI Automation 结构化文本、可切换 OCR、剪贴板、活跃度、应用时间线），零上传、只存内存 |
+| `pc_sensor/preview/uia.py` | Windows 可访问性树读取：懒导入、独立工作线程 + 超时隔离、stdout 守卫 |
+| `pc_sensor/preview/ocr.py` | 可切换 OCR 引擎链：`auto/winsdk/tesseract/rapidocr/off` |
 | `tests/` | pytest 单元/集成测试（Linux 可跑，Windows-only 用 skip 标注） |
 
 ## 硬规则
@@ -21,6 +23,10 @@ Windows 上由桌面端内置的采集引擎：采集前台窗口 / 无人 / 锁
 - **本机零 HTTP**：引擎不得 import fastapi/uvicorn，不得 bind/listen 任何端口，不得提供网页或静态资源；一切对外交互只走 stdio 协议。
 - **零上传（预览）**：`pc_sensor/preview/` 不得 import 或引用 `uploader` / `transport` / `manager`，不得把截图、OCR 文本、剪贴板内容写入磁盘（只有 `preview_config.json` 配置可落盘），不得发起任何对外网络请求。`tests/test_pc_preview_zero_upload.py` 守这条线。
 - **协议字段冻结**：stdout 只允许契约里的响应/事件形状；日志只写文件与 stderr；单条 JSON 行不得超过 16 MiB；内部异常转 `error.code="internal"`，不得让进程退出。
+- **UIA 必须走 `UiaReader`**：不得在采集线程或其他模块里直接 `import uiautomation` 调控件。`uia.py` 的三条红线不得删：`sys.stdout` 改道（uiautomation 会往 stdout 打字，脏行会破坏 JSON-RPC）、`Logger.SetLogFile("")`（否则在 CWD 留 `@AutomationLog.txt`）、`comtypes.client.gen_dir = None`（禁止磁盘代码缓存）。读取必须在独立工作线程里带超时，超时只丢这一帧，不能让调度线程卡死。
+- **预览采集模型**：`app_switch` / `window_focus` / `clipboard` / `idle` / `manual` 是硬检查点（不受 `min_interval_seconds` 限制、不参与内容去重），`typing_pause` / `visual_change` 是软触发（受限、可去重）。改这两组集合要同步 `service.py`、README 与桌面端展示文案。
+- **OCR 引擎选择语义**：`auto` 才允许按链降级；用户选定具体引擎时**不得静默回退**（选了 Tesseract 就必须是 Tesseract），不可用要返回中文原因让界面显示。新增引擎要实现 `name/label/status()/recognize(image, *, lang, scale)` 并注册进 `OCRChain.ENGINES`。
+- **OCR/UIA 依赖体积**：`uiautomation+comtypes` 约 1.8 MiB，RapidOCR 全家桶约 215 MiB（onnxruntime + opencv-headless + numpy + 模型）。改这些依赖时必须更新 `desktop/scripts/pc-sensor-requirements.txt`（staging 用 `--no-deps` 逐包解压，缺一个间接依赖就 import 失败）与 verify 脚本的资源/体积断言。
 - **启动参数**：桌面端固定传 `--stdio --data-dir <dir> --parent-pid <pid>`；`--silent` / `--no-tray` 仅为兼容保留。
 - **凭据**：密码明文不落盘（只允许 DPAPI 密文）；`auth.token` 只返回内存快照，不写日志；不得把 Token 放进文件名/URL 或日志。
 - **进程管理**：结束进程只按 PID，禁止 `pkill` / `killall`；引擎必须响应 stdin EOF、`shutdown` 与 SIGINT/SIGTERM 三条退出路径。

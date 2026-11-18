@@ -49,6 +49,8 @@ FRAMES_LIMIT_DEFAULT = 12
 APPS_LIMIT_DEFAULT = 50
 CLIPBOARD_LIMIT_DEFAULT = 20
 ACTIVITY_MINUTES_DEFAULT = 30
+# 手动 UIA 测试返回的节点条数上限
+UIA_TEST_NODES_MAX = 200
 
 # 契约 §1 冻结的错误码
 ERROR_UNKNOWN_METHOD = "unknown_method"
@@ -221,6 +223,7 @@ class RpcHandler:
             "preview.apps": self._preview_apps,
             "preview.clipboard": self._preview_clipboard,
             "preview.activity": self._preview_activity,
+            "preview.uia.test": self._preview_uia_test,
             "shutdown": self._shutdown,
         }
 
@@ -532,6 +535,12 @@ class RpcHandler:
         """输入活跃度分钟桶（契约 §3.5）。"""
         minutes = _optional_int(params, "minutes", ACTIVITY_MINUTES_DEFAULT, 1)
         return self._preview().activity(minutes)
+
+    def _preview_uia_test(self, params: dict[str, Any]) -> dict[str, Any]:
+        """手动读一次可访问性树（界面「测试读取 UIA」按钮，契约 §4）。"""
+        hwnd = _optional_int(params, "hwnd", 0, 0)
+        max_elements = _optional_int(params, "max_elements", 0, 0, UIA_TEST_NODES_MAX)
+        return self._preview().uia_test(hwnd, max_elements)
 
     # ---- 退出 ----
 

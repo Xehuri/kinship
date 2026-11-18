@@ -21,6 +21,7 @@ from test_pc_preview_fakes import (
     FakeApps,
     FakeCapturer,
     FakeClipboard,
+    FakeUia,
     make_service,
     solid_image,
 )
@@ -540,19 +541,45 @@ def test_preview_status_shape(preview):
 
     assert result["ok"] is True
     assert result["privacy"] == "所有预览数据仅保存在本机内存，不上传服务器"
-    assert result["interval_seconds"] == 20
-    assert set(result["sources"]) == {"screen", "ocr", "apps", "clipboard", "activity"}
+    assert result["interval_seconds"] == 60
+    assert result["capture_mode"] == "event"
+    assert result["min_interval_seconds"] == 3
+    assert set(result["sources"]) == {
+        "screen",
+        "ocr",
+        "uia",
+        "apps",
+        "clipboard",
+        "activity",
+    }
     assert set(result["sources"]["screen"]) == {"enabled", "available", "engine", "detail"}
+    assert set(result["sources"]["uia"]) == {"enabled", "available", "engine", "detail"}
     for key in ("apps", "clipboard", "activity"):
         assert set(result["sources"][key]) == {"enabled", "available", "detail"}
+    assert result["ocr"]["selected"] == "auto"
+    assert [item["id"] for item in result["ocr"]["engines"]] == [
+        "auto",
+        "winsdk",
+        "tesseract",
+        "rapidocr",
+        "off",
+    ]
+    assert result["uia"]["available"] is True
     assert set(result["counters"]) == {
         "frames",
+        "frame_total",
         "skipped_frames",
+        "skipped_privacy",
         "ocr_texts",
+        "uia_texts",
+        "hybrid_texts",
+        "deduped_frames",
+        "aligned_misses",
         "clipboard_items",
         "app_events",
         "activity_minutes",
     }
+    assert result["triggers"] == []
     assert "last_frame_at" in result
 
 
@@ -606,7 +633,24 @@ def test_preview_frames_and_frame_image(preview):
         "process",
         "title",
         "ocr",
+        "trigger",
+        "trigger_detail",
+        "text_source",
+        "text",
+        "text_chars",
+        "text_hash",
+        "aligned",
+        "deduped_hits",
+        "uia",
+        "elements_preview",
     }
+    assert frame["trigger"] == "manual"
+    assert frame["text_source"] in ("uia", "hybrid")
+    assert frame["text_hash"]
+    assert frame["aligned"] is True
+    assert frame["deduped_hits"] == 0
+    assert frame["uia"]["elements"] == 2
+    assert frame["elements_preview"][0]["role"] == "Window"
     assert frame["thumb"].startswith("data:image/jpeg;base64,")
     assert (frame["width"], frame["height"]) == (1600, 900)
 
@@ -674,6 +718,48 @@ def test_preview_activity_shape(preview):
     assert result["available"] is True
     assert result["idle_seconds"] == 12
     assert result["minutes"] == [{"minute": "12:28", "active_seconds": 2}]
+
+
+def test_preview_uia_test_returns_snapshot(preview):
+    """preview.uia.test 透传快照，并把节点条数限制在参数范围内。"""
+    service = preview(uia=FakeUia(text="测试文本"))
+    handler, _manager = make_handler(preview=service)
+
+    result = handler.dispatch(
+        request(40, "preview.uia.test", {"max_elements": 1})
+    )["result"]
+
+    assert result["ok"] is True
+    snapshot = result["snapshot"]
+    assert snapshot["app"] == "chrome.exe"
+    assert snapshot["elements"] == 2
+    assert len(snapshot["nodes"]) == 1
+    assert snapshot["nodes"][0]["role"] == "Window"
+
+
+def test_preview_uia_test_reports_reason_when_unavailable(preview):
+    """UIA 不可用时返回 ok=false 与中文原因（不是 RPC 错误）。"""
+    service = preview(uia=FakeUia(available=False, detail="UI Automation 仅 Windows 支持"))
+    handler, _manager = make_handler(preview=service)
+
+    response = handler.dispatch(request(41, "preview.uia.test"))
+
+    assert response["ok"] is True
+    assert response["result"]["ok"] is False
+    assert "Windows" in response["result"]["error"]
+
+
+def test_preview_uia_test_rejects_bad_params(preview):
+    """非整数的 hwnd / max_elements 按 invalid_params 拒绝。"""
+    service = preview()
+    handler, _manager = make_handler(preview=service)
+
+    response = handler.dispatch(
+        request(42, "preview.uia.test", {"max_elements": "很多"})
+    )
+
+    assert response["ok"] is False
+    assert response["error"]["code"] == "invalid_params"
 
 
 def test_preview_service_unavailable_maps_internal():

@@ -86,6 +86,13 @@ class PreviewStore:
         self._clipboard_seq = 0
         self._skipped_frames = 0
         self._ocr_texts = 0
+        self._uia_texts = 0
+        self._hybrid_texts = 0
+        self._deduped_frames = 0
+        self._skipped_privacy = 0
+        self._aligned_misses = 0
+        self._frame_total = 0
+        self._trigger_counts: dict[str, int] = {}
         self._last_frame_at: str | None = None
         self._today_key = ""
         self._today: dict[str, dict[str, Any]] = {}
@@ -115,9 +122,17 @@ class PreviewStore:
                 record["_jpeg"] = jpeg
             self._frames.append(record)
             self._last_frame_at = str(record.get("ts") or "")
+            self._frame_total += 1
             ocr = record.get("ocr")
             if isinstance(ocr, dict) and str(ocr.get("text") or ""):
                 self._ocr_texts += 1
+            source = str(record.get("text_source") or "")
+            if source == "hybrid":
+                self._hybrid_texts += 1
+            if source in ("uia", "hybrid") and str(record.get("text") or ""):
+                self._uia_texts += 1
+            if record.get("aligned") is False:
+                self._aligned_misses += 1
             return str(record["id"])
 
     def frame_count(self) -> int:
@@ -149,6 +164,50 @@ class PreviewStore:
         """累计"未达变化阈值"的跳过帧数。"""
         with self._lock:
             self._skipped_frames += 1
+
+    def inc_skipped_privacy(self) -> None:
+        """累计因隐私进程命中而跳过的采集次数。"""
+        with self._lock:
+            self._skipped_privacy += 1
+
+    def last_frame(self) -> dict[str, Any] | None:
+        """返回最近一帧的副本（不含全图字节）；无帧时返回 None。"""
+        with self._lock:
+            items = self._frames.snapshot()
+            if not items:
+                return None
+            return {
+                key: value for key, value in items[-1].items() if not key.startswith("_")
+            }
+
+    def note_dedup_hit(self) -> bool:
+        """记录一次内容去重命中：命中最近一帧时把 ``deduped_hits`` 加一。
+
+        Returns:
+            是否命中了已有帧（没有帧时只累加计数，返回 False）。
+        """
+        with self._lock:
+            self._deduped_frames += 1
+            items = self._frames.snapshot()
+            if not items:
+                return False
+            last = items[-1]
+            last["deduped_hits"] = int(last.get("deduped_hits") or 0) + 1
+            return True
+
+    def note_trigger(self, name: str) -> None:
+        """累计触发原因出现次数（状态页展示用）。"""
+        key = str(name or "").strip()
+        if not key:
+            return
+        with self._lock:
+            self._trigger_counts[key] = self._trigger_counts.get(key, 0) + 1
+
+    def triggers(self) -> list[dict[str, Any]]:
+        """触发原因计数（按次数倒序）。"""
+        with self._lock:
+            items = sorted(self._trigger_counts.items(), key=lambda kv: kv[1], reverse=True)
+        return [{"name": name, "count": count} for name, count in items]
 
     # ---- 剪贴板 ----
 
@@ -287,12 +346,18 @@ class PreviewStore:
     # ---- 汇总 ----
 
     def counters(self) -> dict[str, int]:
-        """状态页计数（当前保存量与累计跳过数）。"""
+        """状态页计数（当前保存量、累计采集量与触发统计）。"""
         with self._lock:
             return {
                 "frames": len(self._frames),
+                "frame_total": self._frame_total,
                 "skipped_frames": self._skipped_frames,
+                "skipped_privacy": self._skipped_privacy,
                 "ocr_texts": self._ocr_texts,
+                "uia_texts": self._uia_texts,
+                "hybrid_texts": self._hybrid_texts,
+                "deduped_frames": self._deduped_frames,
+                "aligned_misses": self._aligned_misses,
                 "clipboard_items": len(self._clipboard),
                 "app_events": len(self._app_events),
                 "activity_minutes": len(self._activity),

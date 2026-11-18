@@ -1,13 +1,26 @@
 # -*- coding: utf-8 -*-
-"""本地数据预览服务：生命周期、单线程调度与只读快照（零上传、仅内存）。
+"""本地数据预览服务：事件驱动调度、同帧配对与只读快照（零上传、仅内存）。
 
-- 快速源（activity / apps / clipboard）每 2 秒采样一次
-- 屏幕帧 + OCR 每 ``interval_seconds`` 秒采集一次（默认 20 秒）
-- 配置只持久化到数据目录下的 ``preview_config.json``；预览数据不落盘
-- 所有对外异常都在服务内部吞掉并记日志，绝不影响采集端主程序
+采集模型（借鉴 screenpipe 的取舍，见 desktop/pc-sensor/README.md）：
+
+- **事件驱动**：应用切换 / 窗口焦点 / 剪贴板 / 输入停顿 / 画面变化 / 空闲兜底 /
+  手动。硬检查点（``app_switch`` / ``window_focus`` / ``clipboard`` / ``idle`` /
+  ``manual``）不受最小间隔限制；软触发（``typing_pause`` / ``visual_change``）
+  至少间隔 ``min_interval_seconds``，避免打字、动画造成采集风暴。
+- **文本优先**：先读 Windows UI Automation 可访问性树；树文本"薄"（少于
+  ``MIN_UIA_CHARS`` 字符）、终端类应用或读不到树时才回退 OCR。
+- **同帧配对**：采集前后各取一次焦点窗口，不一致就丢弃文本并在帧上标记
+  ``aligned=False``，避免把上一个窗口的文字配到新窗口的截图上。
+- **内容去重**：软触发的文本 hash 与上一帧相同时不写新帧，只把事件挂到上一帧
+  （帧上 ``deduped_hits`` 累加），并为 30 秒级兜底帧保留时间线检查点。
+- **省 CPU**：调度线程每 0.5 秒 tick；快速源每 2 秒采样；画面变化探针每 3 秒抓
+  一帧做 64x36 灰度差异；OCR 有最小间隔与像素指纹缓存。
+
+预览数据只保存在本机内存，不上传、不落盘（只有 ``preview_config.json`` 可落盘）。
 """
 
 import copy
+import hashlib
 import json
 import logging
 import os
@@ -32,43 +45,106 @@ from .capture import (
     ScreenCapturer,
 )
 from .clipboard import ClipboardReader
-from .ocr import OCRChain
+from .ocr import OCRChain, normalize_text
 from .store import APP_EVENT_LIMIT, PreviewStore
+from .uia import UiaReader
 
 logger = logging.getLogger("pc_sensor.preview.service")
 
 # 预览数据隐私说明（页面横幅与状态接口共用）
 PRIVACY_NOTICE = "所有预览数据仅保存在本机内存，不上传服务器"
 
+# 最终文本上限（UIA 树文本 + OCR 文本再截断）
+TEXT_MAX_CHARS = 4000
+# UI Automation 文本少于该字符数视为"薄文本"，需要 OCR 兜底
+MIN_UIA_CHARS = 40
+# 帧上附带的结构化节点条数上限（供界面展示元素表）
+ELEMENTS_PREVIEW_LIMIT = 40
+# OCR 最小间隔（秒）：两个触发之间太近就复用上一次结果或跳过 OCR
+OCR_MIN_INTERVAL_SECONDS = 8.0
+# 输入停顿判定阈值（秒）：空闲后恢复输入视为一次"打字停顿"
+TYPING_PAUSE_SECONDS = 2.0
+# 手动 UIA 测试返回的节点条数上限
+UIA_TEST_NODE_LIMIT = 40
+UIA_TEST_NODE_LIMIT_MAX = 200
+# 终端类进程：可访问性树里没有正文，必须 OCR
+TERMINAL_PROCESSES = frozenset(
+    {
+        "windowsterminal.exe",
+        "cmd.exe",
+        "conhost.exe",
+        "powershell.exe",
+        "pwsh.exe",
+        "wsl.exe",
+        "wezterm-gui.exe",
+        "alacritty.exe",
+        "mintty.exe",
+        "hyper.exe",
+        "conemu64.exe",
+        "conemu.exe",
+        "tabby.exe",
+        "terminus.exe",
+    }
+)
+# 触发原因优先级（硬检查点优先于软触发）
+TRIGGER_PRIORITY = (
+    "manual",
+    "app_switch",
+    "window_focus",
+    "clipboard",
+    "visual_change",
+    "typing_pause",
+    "idle",
+)
+HARD_TRIGGERS = frozenset({"app_switch", "window_focus", "clipboard", "idle", "manual"})
+SOFT_TRIGGERS = frozenset({"typing_pause", "visual_change"})
+CAPTURE_MODES = ("event", "interval")
+
 # 配置字段与默认值（字段名与预览契约一致）
 DEFAULT_PREVIEW_CONFIG: dict[str, Any] = {
     "enabled": True,
-    "interval_seconds": 20,
+    "capture_mode": "event",
+    "interval_seconds": 60,
+    "min_interval_seconds": 3,
     "min_change_ratio": DEFAULT_MIN_CHANGE_RATIO,
     "max_frames": 20,
     "max_clipboard": 30,
+    "ocr_engine": "auto",
+    "ocr_lang": "",
+    "ocr_scale": 0,
     "sources": {
         "screen": True,
         "ocr": True,
+        "uia": True,
         "apps": True,
         "clipboard": False,
         "activity": True,
     },
+    "privacy": {"skip_processes": []},
 }
-PREVIEW_SOURCE_KEYS = ("screen", "ocr", "apps", "clipboard", "activity")
+PREVIEW_SOURCE_KEYS = ("screen", "ocr", "uia", "apps", "clipboard", "activity")
+OCR_ENGINE_KEYS = ("auto", "winsdk", "tesseract", "rapidocr", "off")
 
 # 配置夹紧范围
 INTERVAL_SECONDS_MIN = 5
 INTERVAL_SECONDS_MAX = 600
+MIN_INTERVAL_SECONDS_MIN = 1
+MIN_INTERVAL_SECONDS_MAX = 60
 MIN_CHANGE_RATIO_MIN = 0.0
 MIN_CHANGE_RATIO_MAX = 1.0
 MAX_FRAMES_MIN = 1
 MAX_FRAMES_MAX = 60
 MAX_CLIPBOARD_MIN = 1
 MAX_CLIPBOARD_MAX = 100
-# 快速源采样间隔（秒）与调度线程轮询粒度（秒）
+OCR_SCALE_MIN = 0.0
+OCR_SCALE_MAX = 3.0
+OCR_LANG_MAX_CHARS = 40
+SKIP_PROCESS_LIMIT = 50
+SKIP_PROCESS_MAX_CHARS = 120
+# 快速源采样间隔（秒）、调度线程轮询粒度（秒）与画面变化探针间隔（秒）
 FAST_TICK_SECONDS = 2.0
 LOOP_WAIT_SECONDS = 0.5
+VISUAL_PROBE_SECONDS = 3.0
 # stop() 等待调度线程退出的最长时间（秒）
 STOP_TIMEOUT = 5.0
 # 帧 / 剪贴板接口的 limit 上限
@@ -114,6 +190,42 @@ def _safe_available(provider: Any) -> bool:
         return False
 
 
+def _safe_detail(provider: Any) -> str:
+    """安全读取提供方的中文原因说明。"""
+    try:
+        return str(getattr(provider, "detail", "") or "")
+    except Exception:  # noqa: BLE001 - 说明读取失败不影响主流程
+        return ""
+
+
+def _text_hash(text: str) -> str:
+    """文本内容指纹（规范化后 sha1 前 16 位）；空文本返回空串。"""
+    normalized = normalize_text(text or "")
+    if not normalized:
+        return ""
+    return hashlib.sha1(normalized.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def _normalize_skip_processes(raw: Any) -> list[str]:
+    """归一化隐私进程名单：去空白、去重、限长限数量。"""
+    if not isinstance(raw, (list, tuple)):
+        return []
+    result: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        name = str(item or "").strip()
+        if not name or len(name) > SKIP_PROCESS_MAX_CHARS:
+            continue
+        key = name.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(name)
+        if len(result) >= SKIP_PROCESS_LIMIT:
+            break
+    return result
+
+
 def _source_entry(
     enabled: Any,
     available: bool,
@@ -138,11 +250,19 @@ def _normalize_config(raw: Any) -> dict[str, Any]:
         return config
     if "enabled" in raw:
         config["enabled"] = bool(raw.get("enabled"))
+    mode = str(raw.get("capture_mode") or "").strip().lower()
+    config["capture_mode"] = mode if mode in CAPTURE_MODES else DEFAULT_PREVIEW_CONFIG["capture_mode"]
     config["interval_seconds"] = _clamp_int(
         raw.get("interval_seconds"),
         INTERVAL_SECONDS_MIN,
         INTERVAL_SECONDS_MAX,
         DEFAULT_PREVIEW_CONFIG["interval_seconds"],
+    )
+    config["min_interval_seconds"] = _clamp_int(
+        raw.get("min_interval_seconds"),
+        MIN_INTERVAL_SECONDS_MIN,
+        MIN_INTERVAL_SECONDS_MAX,
+        DEFAULT_PREVIEW_CONFIG["min_interval_seconds"],
     )
     config["min_change_ratio"] = _clamp_float(
         raw.get("min_change_ratio"),
@@ -162,11 +282,25 @@ def _normalize_config(raw: Any) -> dict[str, Any]:
         MAX_CLIPBOARD_MAX,
         DEFAULT_PREVIEW_CONFIG["max_clipboard"],
     )
+    engine = str(raw.get("ocr_engine") or "").strip().lower()
+    config["ocr_engine"] = engine if engine in OCR_ENGINE_KEYS else DEFAULT_PREVIEW_CONFIG["ocr_engine"]
+    config["ocr_lang"] = str(raw.get("ocr_lang") or "").strip()[:OCR_LANG_MAX_CHARS]
+    config["ocr_scale"] = _clamp_float(
+        raw.get("ocr_scale"),
+        OCR_SCALE_MIN,
+        OCR_SCALE_MAX,
+        DEFAULT_PREVIEW_CONFIG["ocr_scale"],
+    )
     raw_sources = raw.get("sources")
     if isinstance(raw_sources, dict):
         for key in PREVIEW_SOURCE_KEYS:
             if key in raw_sources:
                 config["sources"][key] = bool(raw_sources[key])
+    raw_privacy = raw.get("privacy")
+    if isinstance(raw_privacy, dict) and "skip_processes" in raw_privacy:
+        config["privacy"]["skip_processes"] = _normalize_skip_processes(
+            raw_privacy.get("skip_processes")
+        )
     return config
 
 
@@ -182,12 +316,13 @@ class PreviewService:
         clipboard: Any | None = None,
         activity: Any | None = None,
         apps: Any | None = None,
+        uia: Any | None = None,
     ) -> None:
         """创建服务但不启动调度线程。
 
         Args:
             config_path: preview_config.json 路径；空串表示不持久化。
-            capturer / ocr_chain / clipboard / activity / apps: 可注入替身
+            capturer / ocr_chain / clipboard / activity / apps / uia: 可注入替身
                 （测试用），默认使用真实平台实现。
         """
         self._config_path = str(config_path or "")
@@ -202,12 +337,32 @@ class PreviewService:
         self._clipboard = clipboard if clipboard is not None else ClipboardReader()
         self._activity = activity if activity is not None else ActivitySampler()
         self._apps = apps if apps is not None else AppTimelineTracker()
+        self._uia = uia if uia is not None else UiaReader()
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
-        self._last_saved_image: Any = None
+        # 采集与探针基线
+        self._last_image: Any = None
+        self._last_probe_image: Any = None
+        self._last_probe_ratio = 0.0
+        self._last_text_hash = ""
         self._last_screen_error = ""
+        # 调度时间戳（monotonic 秒）
         self._last_fast_poll = 0.0
-        self._last_screen_capture = 0.0
+        self._last_probe_at = 0.0
+        self._last_capture_at = 0.0
+        self._last_ocr_at = 0.0
+        # 待处理触发（名称 -> 细节说明）
+        self._pending: dict[str, str] = {}
+        # 快速源上一次采样（用于切换 / 焦点 / 停顿判定）
+        self._last_app_key: tuple[str, str] | None = None
+        self._last_idle_seconds = 0.0
+        # OCR 像素指纹缓存
+        self._ocr_cache_key = ""
+        self._ocr_cache_result: Any = None
+        self._last_ocr_error = ""
+        # 最近一次 UIA 读取摘要（状态页展示）
+        self._last_uia: dict[str, Any] | None = None
+        self._apply_selected_engine()
 
     # ---- 配置 ----
 
@@ -249,54 +404,55 @@ class PreviewService:
         with self._lock:
             return copy.deepcopy(self._config)
 
+    def _apply_selected_engine(self) -> None:
+        """把配置里的 OCR 引擎选择同步给 OCR 链（失败只记日志）。"""
+        setter = getattr(self._ocr, "set_selected", None)
+        if not callable(setter):
+            return
+        try:
+            setter(str(self._config.get("ocr_engine") or "auto"))
+        except Exception as e:  # noqa: BLE001 - 引擎选择失败不影响采集
+            logger.warning("应用 OCR 引擎选择失败: %s", e)
+
     def update_config(self, data: dict[str, Any]) -> dict[str, Any]:
         """更新并持久化预览配置（夹紧后生效），返回新配置副本。"""
         payload = data if isinstance(data, dict) else {}
         with self._lock:
             merged = copy.deepcopy(self._config)
-            if "enabled" in payload:
-                merged["enabled"] = bool(payload.get("enabled"))
-            if "interval_seconds" in payload:
-                merged["interval_seconds"] = _clamp_int(
-                    payload.get("interval_seconds"),
-                    INTERVAL_SECONDS_MIN,
-                    INTERVAL_SECONDS_MAX,
-                    merged["interval_seconds"],
-                )
-            if "min_change_ratio" in payload:
-                merged["min_change_ratio"] = _clamp_float(
-                    payload.get("min_change_ratio"),
-                    MIN_CHANGE_RATIO_MIN,
-                    MIN_CHANGE_RATIO_MAX,
-                    merged["min_change_ratio"],
-                )
-            if "max_frames" in payload:
-                merged["max_frames"] = _clamp_int(
-                    payload.get("max_frames"),
-                    MAX_FRAMES_MIN,
-                    MAX_FRAMES_MAX,
-                    merged["max_frames"],
-                )
-            if "max_clipboard" in payload:
-                merged["max_clipboard"] = _clamp_int(
-                    payload.get("max_clipboard"),
-                    MAX_CLIPBOARD_MIN,
-                    MAX_CLIPBOARD_MAX,
-                    merged["max_clipboard"],
-                )
+            for key in (
+                "enabled",
+                "capture_mode",
+                "interval_seconds",
+                "min_interval_seconds",
+                "min_change_ratio",
+                "max_frames",
+                "max_clipboard",
+                "ocr_engine",
+                "ocr_lang",
+                "ocr_scale",
+            ):
+                if key in payload:
+                    merged[key] = payload[key]
             raw_sources = payload.get("sources")
             if isinstance(raw_sources, dict):
+                merged.setdefault("sources", {})
                 for key in PREVIEW_SOURCE_KEYS:
                     if key in raw_sources:
-                        merged["sources"][key] = bool(raw_sources[key])
-            self._config = merged
+                        merged["sources"][key] = raw_sources[key]
+            raw_privacy = payload.get("privacy")
+            if isinstance(raw_privacy, dict) and "skip_processes" in raw_privacy:
+                merged.setdefault("privacy", {})
+                merged["privacy"]["skip_processes"] = raw_privacy.get("skip_processes")
+            normalized = _normalize_config(merged)
+            self._config = normalized
             self._store.set_limits(
-                max_frames=merged["max_frames"],
-                max_clipboard=merged["max_clipboard"],
+                max_frames=normalized["max_frames"],
+                max_clipboard=normalized["max_clipboard"],
             )
-            if not self._save_config(merged):
+            self._apply_selected_engine()
+            if not self._save_config(normalized):
                 logger.warning("预览配置未写入磁盘，仅在本次运行内生效")
-        return copy.deepcopy(merged)
+        return copy.deepcopy(normalized)
 
     # ---- 生命周期 ----
 
@@ -330,19 +486,22 @@ class PreviewService:
             self._stop_event.set()
         if thread is not None and thread.is_alive():
             thread.join(timeout=STOP_TIMEOUT)
-        self._close_capturer()
+        self._close_provider(self._capturer, "截屏后端")
+        self._close_provider(self._uia, "UI Automation")
+        self._close_provider(self._ocr, "OCR 引擎")
         if thread is not None:
             logger.info("本地数据预览服务已停止")
         return thread is not None
 
-    def _close_capturer(self) -> None:
-        """释放截屏后端资源（幂等）。"""
-        closer = getattr(self._capturer, "close", None)
-        if callable(closer):
-            try:
-                closer()
-            except Exception as e:  # noqa: BLE001 - 关闭失败不影响退出
-                logger.info("关闭截屏后端失败: %s", e)
+    def _close_provider(self, provider: Any, label: str) -> None:
+        """释放提供方资源（幂等，异常只记日志）。"""
+        closer = getattr(provider, "close", None)
+        if not callable(closer):
+            return
+        try:
+            closer()
+        except Exception as e:  # noqa: BLE001 - 关闭失败不影响退出
+            logger.info("关闭%s失败: %s", label, e)
 
     # ---- 调度 ----
 
@@ -358,7 +517,7 @@ class PreviewService:
         logger.info("本地数据预览循环已退出")
 
     def _tick_once(self) -> None:
-        """按调度间隔执行一次快速源采样与屏幕采集。"""
+        """按事件驱动 / 固定间隔两种模式执行一次调度。"""
         with self._lock:
             config = copy.deepcopy(self._config)
         if not config.get("enabled"):
@@ -367,26 +526,77 @@ class PreviewService:
         if now - self._last_fast_poll >= FAST_TICK_SECONDS:
             self._last_fast_poll = now
             self._poll_fast(config)
-        interval = float(config.get("interval_seconds") or 20)
-        if now - self._last_screen_capture >= interval:
-            self._last_screen_capture = now
-            self._capture_screen(config)
+        if config.get("capture_mode") == "interval":
+            interval = float(config.get("interval_seconds") or 60)
+            if now - self._last_capture_at >= interval:
+                self._capture_screen(config, "idle", "固定间隔采集")
+            return
+        probe_image = self._probe_visual(config, now)
+        trigger = self._next_trigger(config, now)
+        if trigger is None and now - self._last_capture_at >= float(
+            config.get("interval_seconds") or 60
+        ):
+            trigger = ("idle", "空闲兜底")
+        if trigger is None:
+            return
+        self._capture_screen(config, trigger[0], trigger[1], image=probe_image)
 
-    def poll_once(self) -> None:
-        """手动触发一次快速源采样（activity / apps / clipboard）。"""
-        with self._lock:
-            config = copy.deepcopy(self._config)
-        self._poll_fast(config)
+    def _sources(self, config: dict[str, Any]) -> dict[str, Any]:
+        """读取配置里的数据源开关字典。"""
+        sources = config.get("sources")
+        return sources if isinstance(sources, dict) else {}
 
-    def capture_once(self) -> bool:
-        """手动触发一次屏幕采集（含 OCR），返回是否保存了新帧。"""
-        with self._lock:
-            config = copy.deepcopy(self._config)
-        return self._capture_screen(config)
+    def _probe_visual(self, config: dict[str, Any], now: float) -> Any:
+        """每 3 秒抓一帧做画面变化探针；变化超阈值时登记软触发并返回该帧。"""
+        sources = self._sources(config)
+        if not sources.get("screen"):
+            return None
+        if now - self._last_probe_at < VISUAL_PROBE_SECONDS:
+            return None
+        self._last_probe_at = now
+        if not _safe_available(self._capturer):
+            return None
+        try:
+            image = self._capturer.grab()
+        except Exception as e:  # noqa: BLE001 - 探针失败不影响后续调度
+            self._note_screen_failure(f"截屏异常: {e}")
+            return None
+        if image is None:
+            self._note_screen_failure("未获取到屏幕图像")
+            return None
+        ratio = ScreenCapturer.change_ratio(self._last_probe_image, image)
+        self._last_probe_ratio = float(ratio)
+        threshold = float(config.get("min_change_ratio", DEFAULT_MIN_CHANGE_RATIO))
+        if self._last_probe_image is not None and ratio >= threshold:
+            self._queue_trigger("visual_change", f"画面变化 {ratio:.3f}")
+        self._last_probe_image = image
+        return image
+
+    def _queue_trigger(self, name: str, detail: str = "") -> None:
+        """登记一个待采集触发（同一名称保留最新细节）。"""
+        if not name:
+            return
+        self._pending[name] = str(detail or "")
+
+    def _next_trigger(self, config: dict[str, Any], now: float) -> tuple[str, str] | None:
+        """按优先级取一个待处理触发；软触发受最小采集间隔限制。"""
+        if not self._pending:
+            return None
+        min_interval = float(config.get("min_interval_seconds") or 0)
+        for name in TRIGGER_PRIORITY:
+            if name not in self._pending:
+                continue
+            if name in SOFT_TRIGGERS and (now - self._last_capture_at) < min_interval:
+                continue
+            detail = self._pending.pop(name)
+            return name, detail
+        return None
+
+    # ---- 快速源 ----
 
     def _poll_fast(self, config: dict[str, Any]) -> None:
         """采样 activity / apps / clipboard，单个源失败不影响其他源。"""
-        sources = config.get("sources") or {}
+        sources = self._sources(config)
         if sources.get("apps") and _safe_available(self._apps):
             try:
                 self._poll_apps()
@@ -404,7 +614,7 @@ class PreviewService:
                 logger.warning("剪贴板采样失败: %s", e)
 
     def _poll_apps(self) -> None:
-        """采样一次前台窗口，写入增量时长与切换事件。"""
+        """采样一次前台窗口：累计时长、写入切换事件并登记切换 / 焦点触发。"""
         result = self._apps.poll()
         for delta in result.get("elapsed") or []:
             self._store.add_app_seconds(
@@ -415,56 +625,143 @@ class PreviewService:
         event = result.get("event")
         if isinstance(event, dict):
             self._store.add_app_event(event)
+        current = result.get("current")
+        if not isinstance(current, dict):
+            try:
+                current = self._apps.current()
+            except Exception:  # noqa: BLE001 - 当前窗口读取失败按无窗口处理
+                current = None
+        if not isinstance(current, dict):
+            return
+        process = str(current.get("process") or "")
+        title = str(current.get("title") or "")
+        key = (process, title)
+        previous = self._last_app_key
+        self._last_app_key = key
+        if previous is None:
+            return
+        if process != previous[0]:
+            self._queue_trigger(
+                "app_switch",
+                f"{previous[0] or '未知'} → {process or '未知'}",
+            )
+        elif title != previous[1]:
+            self._queue_trigger("window_focus", title[:120])
 
     def _poll_activity(self) -> None:
-        """采样一次输入活跃度并累加到当前分钟桶。"""
+        """采样一次输入活跃度：累加分钟桶，并在空闲恢复时登记输入停顿触发。"""
         sample = self._activity.sample()
-        self._store.set_idle_seconds(float(sample.get("idle_seconds") or 0.0))
+        idle_seconds = float(sample.get("idle_seconds") or 0.0)
+        self._store.set_idle_seconds(idle_seconds)
         if sample.get("active"):
             self._store.add_activity(
                 str(sample.get("minute") or ""),
                 float(getattr(self._activity, "interval_seconds", ACTIVITY_SAMPLE_INTERVAL)),
             )
+            if self._last_idle_seconds >= TYPING_PAUSE_SECONDS:
+                self._queue_trigger(
+                    "typing_pause",
+                    f"输入恢复（此前空闲 {int(self._last_idle_seconds)} 秒）",
+                )
+        self._last_idle_seconds = idle_seconds
 
     def _poll_clipboard(self) -> None:
-        """采样一次剪贴板，有新文本时写入存储。"""
+        """采样一次剪贴板，有新文本时写入存储并登记剪贴板触发。"""
         item = self._clipboard.poll()
         if not item:
             return
+        chars = int(item.get("chars") or 0)
         self._store.add_clipboard(
             {
                 "ts": _iso(_now()),
-                "chars": int(item.get("chars") or 0),
+                "chars": chars,
                 "truncated": bool(item.get("truncated")),
                 "text": str(item.get("text") or ""),
             }
         )
+        self._queue_trigger("clipboard", f"剪贴板新增 {chars} 字符")
 
-    def _capture_screen(self, config: dict[str, Any]) -> bool:
-        """采集一帧屏幕：变化检测 -> 缩略图/全图编码 -> OCR -> 存内存。"""
+    # ---- 采集 ----
+
+    def poll_once(self) -> None:
+        """手动触发一次快速源采样（activity / apps / clipboard）。"""
+        with self._lock:
+            config = copy.deepcopy(self._config)
+        self._poll_fast(config)
+
+    def capture_once(self, trigger: str = "manual", detail: str = "") -> bool:
+        """手动触发一次屏幕采集（含 UIA / OCR），返回是否保存了新帧。"""
+        with self._lock:
+            config = copy.deepcopy(self._config)
+        return self._capture_screen(config, str(trigger or "manual"), str(detail or ""))
+
+    def _capture_screen(
+        self,
+        config: dict[str, Any],
+        trigger: str,
+        detail: str = "",
+        image: Any = None,
+    ) -> bool:
+        """采集一帧：隐私门 -> 同帧配对 -> UIA/OCR -> 去重 -> 存内存。"""
+        sources = self._sources(config)
+        if not sources.get("screen"):
+            return False
         capturer = self._capturer
         if not _safe_available(capturer):
             return False
-        try:
-            image = capturer.grab()
-        except Exception as e:  # noqa: BLE001 - 截屏失败不中断调度
-            self._note_screen_failure(f"截屏异常: {e}")
-            return False
+        if image is None:
+            try:
+                image = capturer.grab()
+            except Exception as e:  # noqa: BLE001 - 截屏失败不中断调度
+                self._note_screen_failure(f"截屏异常: {e}")
+                return False
         if image is None:
             self._note_screen_failure("未获取到屏幕图像")
+            return False
+        before = self._foreground_info()
+        process = str(before.get("process") or "")
+        title = str(before.get("title") or "")
+        if self._is_private(process, config):
+            self._store.inc_skipped_privacy()
+            self._pending.clear()
+            logger.info("命中隐私进程名单，跳过本次采集: %s", process)
             return False
         try:
             ratio = (
                 1.0
-                if self._last_saved_image is None
-                else float(capturer.change_ratio(self._last_saved_image, image))
+                if self._last_image is None
+                else float(ScreenCapturer.change_ratio(self._last_image, image))
             )
         except Exception as e:  # noqa: BLE001 - 计算失败按变化处理
             logger.warning("计算画面变化失败，按变化处理: %s", e)
             ratio = 1.0
-        threshold = float(config.get("min_change_ratio", DEFAULT_MIN_CHANGE_RATIO))
-        if self._last_saved_image is not None and ratio < threshold:
-            self._store.inc_skipped_frames()
+        after = self._foreground_info()
+        aligned = True
+        if before.get("hwnd") and after.get("hwnd"):
+            aligned = int(before.get("hwnd")) == int(after.get("hwnd"))
+        uia_snapshot = None
+        if sources.get("uia") and _safe_available(self._uia):
+            uia_snapshot = self._read_uia(before, aligned)
+        uia_text = str(getattr(uia_snapshot, "text", "") or "") if uia_snapshot is not None else ""
+        if not aligned:
+            uia_text = ""
+        ocr_result = None
+        if sources.get("ocr") and config.get("ocr_engine") != "off":
+            if aligned and self._should_ocr(process, uia_text, uia_snapshot):
+                ocr_result = self._recognize(image, config, uia_snapshot)
+        text, text_source = self._merge_text(uia_text, ocr_result)
+        text_hash = _text_hash(text)
+        last_frame = self._store.last_frame()
+        if (
+            trigger not in HARD_TRIGGERS
+            and text_hash
+            and isinstance(last_frame, dict)
+            and str(last_frame.get("text_hash") or "") == text_hash
+        ):
+            self._store.note_dedup_hit()
+            self._store.note_trigger(trigger)
+            self._finish_capture(image, text_hash)
+            logger.info("文本内容未变化，触发已挂到上一帧: %s", trigger)
             return False
         try:
             thumb = capturer.to_data_url(
@@ -474,7 +771,6 @@ class PreviewService:
         except Exception as e:  # noqa: BLE001 - 编码失败不保存该帧
             self._note_screen_failure(f"编码屏幕图像失败: {e}")
             return False
-        process, title = self._foreground()
         width, height = image.size
         frame = {
             "ts": _iso(_now()),
@@ -484,33 +780,47 @@ class PreviewService:
             "change_ratio": round(float(ratio), 4),
             "process": process,
             "title": title,
-            "ocr": self._recognize(full_jpeg, config),
+            "trigger": str(trigger),
+            "trigger_detail": str(detail or ""),
+            "text_source": text_source,
+            "text": text,
+            "text_chars": len(text),
+            "text_hash": text_hash,
+            "aligned": bool(aligned),
+            "deduped_hits": 0,
+            "uia": self._uia_frame_info(uia_snapshot, aligned),
+            "elements_preview": self._elements_preview(uia_snapshot),
+            "ocr": self._ocr_frame_info(ocr_result),
         }
         self._store.add_frame(frame, jpeg=full_jpeg)
-        self._last_saved_image = image
+        self._store.note_trigger(trigger)
+        self._finish_capture(image, text_hash)
         self._last_screen_error = ""
         return True
 
-    def _recognize(self, image_bytes: bytes, config: dict[str, Any]) -> dict[str, Any] | None:
-        """对全图做一次本地 OCR；关闭或失败时返回 None。"""
-        sources = config.get("sources") or {}
-        if not sources.get("ocr"):
-            return None
-        try:
-            result = self._ocr.recognize(image_bytes)
-        except Exception as e:  # noqa: BLE001 - OCR 失败不影响帧保存
-            logger.warning("本地 OCR 调用异常: %s", e)
-            return None
-        if result is None or result.error:
-            return None
-        return {
-            "engine": str(result.engine or ""),
-            "ms": int(result.ms),
-            "lang": str(result.lang or ""),
-            "chars": len(result.text),
-            "truncated": bool(result.truncated),
-            "text": result.text,
-        }
+    def _finish_capture(self, image: Any, text_hash: str) -> None:
+        """一次采集尝试结束后的公共收尾（基线、时间戳、待处理触发）。"""
+        self._last_image = image
+        self._last_text_hash = text_hash
+        self._last_capture_at = time.monotonic()
+        self._pending.clear()
+
+    def _foreground_info(self) -> dict[str, Any]:
+        """取当前焦点窗口信息（优先 UIA 的 hwnd，失败回退应用时间线）。"""
+        if _safe_available(self._uia):
+            try:
+                probe = self._uia.probe() or {}
+            except Exception as e:  # noqa: BLE001 - 前台探测失败回退
+                logger.debug("读取 UIA 前台窗口失败: %s", e)
+                probe = {}
+            if isinstance(probe, dict) and (probe.get("hwnd") or probe.get("process")):
+                return {
+                    "hwnd": _clamp_int(probe.get("hwnd"), 0, 2**63 - 1, 0),
+                    "process": str(probe.get("process") or ""),
+                    "title": str(probe.get("title") or ""),
+                }
+        process, title = self._foreground()
+        return {"hwnd": 0, "process": process, "title": title}
 
     def _foreground(self) -> tuple[str, str]:
         """取当前前台进程名与窗口标题；不可用时返回空串。"""
@@ -525,6 +835,197 @@ class PreviewService:
             return "", ""
         return str(current.get("process") or ""), str(current.get("title") or "")
 
+    def _is_private(self, process: str, config: dict[str, Any]) -> bool:
+        """判断前台进程是否命中隐私跳过名单（不区分大小写）。"""
+        name = os.path.basename(str(process or "")).strip().lower()
+        if not name:
+            return False
+        privacy = config.get("privacy")
+        if not isinstance(privacy, dict):
+            return False
+        skip = privacy.get("skip_processes")
+        if not isinstance(skip, list):
+            return False
+        for item in skip:
+            if str(item or "").strip().lower() == name:
+                return True
+        return False
+
+    def _read_uia(self, before: dict[str, Any], aligned: bool) -> Any:
+        """读一次可访问性树；失败只记摘要，不影响帧保存。"""
+        if not aligned:
+            return None
+        try:
+            snapshot = self._uia.read(
+                hwnd=int(before.get("hwnd") or 0),
+                app=str(before.get("process") or ""),
+                title=str(before.get("title") or ""),
+            )
+        except Exception as e:  # noqa: BLE001 - UIA 异常只降级为 OCR
+            logger.warning("读取可访问性树失败: %s", e)
+            self._last_uia = {
+                "app": str(before.get("process") or ""),
+                "title": str(before.get("title") or ""),
+                "url": "",
+                "elements": 0,
+                "chars": 0,
+                "elapsed_ms": 0,
+                "error": f"读取失败: {e}",
+            }
+            return None
+        self._last_uia = self._uia_frame_info(snapshot, aligned)
+        return snapshot
+
+    def _should_ocr(self, process: str, uia_text: str, snapshot: Any) -> bool:
+        """判断是否需要用 OCR 兜底（文本优先，薄文本 / 终端 / 无树才 OCR）。"""
+        name = os.path.basename(str(process or "")).strip().lower()
+        if name in TERMINAL_PROCESSES:
+            return True
+        if not uia_text:
+            return True
+        if len(uia_text) < MIN_UIA_CHARS:
+            return True
+        return snapshot is None
+
+    def _recognize(self, image: Any, config: dict[str, Any], snapshot: Any) -> Any:
+        """对焦点窗口区域做 OCR；带像素指纹缓存与最小间隔限流。"""
+        target = self._ocr_target(image, snapshot)
+        key = self._image_key(target)
+        if key and key == self._ocr_cache_key and self._ocr_cache_result is not None:
+            return self._ocr_cache_result
+        now = time.monotonic()
+        if self._last_ocr_at and (now - self._last_ocr_at) < OCR_MIN_INTERVAL_SECONDS:
+            return None
+        self._last_ocr_at = now
+        try:
+            result = self._ocr.recognize(
+                target,
+                lang=str(config.get("ocr_lang") or ""),
+                scale=float(config.get("ocr_scale") or 0.0),
+            )
+        except Exception as e:  # noqa: BLE001 - OCR 失败不影响帧保存
+            logger.warning("本地 OCR 调用异常: %s", e)
+            self._last_ocr_error = f"OCR 调用异常: {e}"
+            return None
+        if result is None:
+            return None
+        if getattr(result, "error", ""):
+            self._last_ocr_error = str(result.error)
+            return None
+        self._last_ocr_error = ""
+        self._ocr_cache_key = key
+        self._ocr_cache_result = result
+        return result
+
+    def _ocr_target(self, image: Any, snapshot: Any) -> Any:
+        """把 OCR 输入裁剪到焦点窗口区域（拿不到合理矩形时用全屏图）。"""
+        rect = getattr(snapshot, "window_rect", None) if snapshot is not None else None
+        if not rect or not isinstance(rect, (list, tuple)) or len(rect) != 4:
+            return image
+        try:
+            left, top, right, bottom = (int(value) for value in rect)
+        except (TypeError, ValueError):
+            return image
+        width = getattr(image, "width", 0)
+        height = getattr(image, "height", 0)
+        left = max(0, left)
+        top = max(0, top)
+        right = min(int(width or right), right)
+        bottom = min(int(height or bottom), bottom)
+        if right - left < 200 or bottom - top < 120:
+            return image
+        try:
+            return image.crop((left, top, right, bottom))
+        except Exception as e:  # noqa: BLE001 - 裁剪失败退回全屏
+            logger.debug("裁剪 OCR 区域失败: %s", e)
+            return image
+
+    @staticmethod
+    def _image_key(image: Any) -> str:
+        """计算图像像素指纹（64x36 灰度），用于复用上一次 OCR 结果。"""
+        try:
+            sample = image.convert("L").resize((64, 36))
+            return hashlib.sha1(sample.tobytes()).hexdigest()[:16]
+        except Exception:  # noqa: BLE001 - 指纹失败时不用缓存
+            return ""
+
+    @staticmethod
+    def _merge_text(uia_text: str, ocr_result: Any) -> tuple[str, str]:
+        """合并树文本与 OCR 文本，返回（最终文本，文本来源）。"""
+        uia_clean = normalize_text(uia_text or "")
+        ocr_clean = normalize_text(str(getattr(ocr_result, "text", "") or ""))
+        if uia_clean and ocr_clean:
+            if ocr_clean in uia_clean:
+                merged, source = uia_clean, "uia"
+            elif uia_clean in ocr_clean:
+                merged, source = ocr_clean, "ocr"
+            else:
+                merged, source = f"{uia_clean}\n{ocr_clean}", "hybrid"
+        elif uia_clean:
+            merged, source = uia_clean, "uia"
+        elif ocr_clean:
+            merged, source = ocr_clean, "ocr"
+        else:
+            merged, source = "", "none"
+        if len(merged) > TEXT_MAX_CHARS:
+            merged = merged[:TEXT_MAX_CHARS]
+        return merged, source
+
+    @staticmethod
+    def _uia_frame_info(snapshot: Any, aligned: bool) -> dict[str, Any] | None:
+        """把 UIA 快照压成帧上的摘要字段；无快照时返回 None。"""
+        if snapshot is None:
+            return None
+        nodes = getattr(snapshot, "nodes", None) or []
+        text = str(getattr(snapshot, "text", "") or "")
+        info = {
+            "app": str(getattr(snapshot, "app", "") or ""),
+            "title": str(getattr(snapshot, "title", "") or ""),
+            "url": str(getattr(snapshot, "url", "") or ""),
+            "elements": len(nodes),
+            "chars": len(text),
+            "truncated": bool(getattr(snapshot, "truncated", False)),
+            "elapsed_ms": int(getattr(snapshot, "elapsed_ms", 0) or 0),
+            "detail": str(getattr(snapshot, "error", "") or ""),
+        }
+        if not aligned:
+            info["detail"] = "采集过程中焦点变化，文本已丢弃"
+        return info
+
+    @staticmethod
+    def _elements_preview(snapshot: Any) -> list[dict[str, Any]]:
+        """取快照前若干节点，压成界面展示用的元素表。"""
+        nodes = list(getattr(snapshot, "nodes", None) or []) if snapshot is not None else []
+        preview: list[dict[str, Any]] = []
+        for node in nodes[:ELEMENTS_PREVIEW_LIMIT]:
+            rect = getattr(node, "rect", None)
+            preview.append(
+                {
+                    "role": str(getattr(node, "role", "") or ""),
+                    "name": str(getattr(node, "name", "") or ""),
+                    "value": str(getattr(node, "value", "") or ""),
+                    "rect": list(rect) if isinstance(rect, (list, tuple)) else None,
+                    "depth": int(getattr(node, "depth", 0) or 0),
+                }
+            )
+        return preview
+
+    @staticmethod
+    def _ocr_frame_info(result: Any) -> dict[str, Any] | None:
+        """把 OCR 结果压成帧上的字段；无结果时返回 None。"""
+        if result is None:
+            return None
+        text = str(getattr(result, "text", "") or "")
+        return {
+            "engine": str(getattr(result, "engine", "") or ""),
+            "ms": int(getattr(result, "ms", 0) or 0),
+            "lang": str(getattr(result, "lang", "") or ""),
+            "chars": len(text),
+            "truncated": bool(getattr(result, "truncated", False)),
+            "text": text,
+            "detail": str(getattr(result, "error", "") or ""),
+        }
+
     def _note_screen_failure(self, message: str) -> None:
         """记录截屏失败原因；同一原因只告警一次，避免日志刷屏。"""
         if message != self._last_screen_error:
@@ -537,16 +1038,25 @@ class PreviewService:
         """状态快照（字段名与预览契约一致）。"""
         with self._lock:
             config = copy.deepcopy(self._config)
-        sources = config.get("sources") or {}
+        sources = self._sources(config)
         try:
             ocr_status = self._ocr.status()
         except Exception as e:  # noqa: BLE001 - OCR 状态失败不影响整体状态
             logger.warning("读取 OCR 状态失败: %s", e)
-            ocr_status = {"available": False, "engine": "", "detail": f"OCR 状态读取失败: {e}"}
+            ocr_status = {
+                "available": False,
+                "engine": "",
+                "selected": str(config.get("ocr_engine") or "auto"),
+                "detail": f"OCR 状态读取失败: {e}",
+                "engines": [],
+            }
+        uia_available = _safe_available(self._uia)
         return {
             "ok": True,
             "enabled": bool(config.get("enabled")),
+            "capture_mode": str(config.get("capture_mode") or "event"),
             "interval_seconds": int(config.get("interval_seconds") or 0),
+            "min_interval_seconds": int(config.get("min_interval_seconds") or 0),
             "platform": sys.platform,
             "privacy": PRIVACY_NOTICE,
             "sources": {
@@ -554,7 +1064,7 @@ class PreviewService:
                     sources.get("screen"),
                     _safe_available(self._capturer),
                     getattr(self._capturer, "engine", ""),
-                    getattr(self._capturer, "detail", ""),
+                    _safe_detail(self._capturer),
                 ),
                 "ocr": _source_entry(
                     sources.get("ocr"),
@@ -562,28 +1072,48 @@ class PreviewService:
                     str(ocr_status.get("engine") or ""),
                     str(ocr_status.get("detail") or ""),
                 ),
+                "uia": _source_entry(
+                    sources.get("uia"),
+                    uia_available,
+                    getattr(self._uia, "engine", ""),
+                    _safe_detail(self._uia),
+                ),
                 "apps": _source_entry(
                     sources.get("apps"),
                     _safe_available(self._apps),
-                    detail=str(getattr(self._apps, "detail", "") or ""),
+                    detail=_safe_detail(self._apps),
                 ),
                 "clipboard": _source_entry(
                     sources.get("clipboard"),
                     _safe_available(self._clipboard),
-                    detail=str(getattr(self._clipboard, "detail", "") or ""),
+                    detail=_safe_detail(self._clipboard),
                 ),
                 "activity": _source_entry(
                     sources.get("activity"),
                     _safe_available(self._activity),
-                    detail=str(getattr(self._activity, "detail", "") or ""),
+                    detail=_safe_detail(self._activity),
                 ),
             },
+            "ocr": {
+                "selected": str(ocr_status.get("selected") or config.get("ocr_engine") or "auto"),
+                "engine": str(ocr_status.get("engine") or ""),
+                "available": bool(ocr_status.get("available")),
+                "detail": str(ocr_status.get("detail") or ""),
+                "engines": list(ocr_status.get("engines") or []),
+            },
+            "uia": {
+                "selected": str(getattr(self._uia, "engine", "") or "") if uia_available else "",
+                "available": uia_available,
+                "detail": _safe_detail(self._uia),
+                "last": copy.deepcopy(self._last_uia),
+            },
             "counters": self._store.counters(),
+            "triggers": self._store.triggers(),
             "last_frame_at": self._store.last_frame_at(),
         }
 
     def frames(self, limit: int = 12) -> dict[str, Any]:
-        """最近若干帧（含缩略图与 OCR 文本，不含全图）。"""
+        """最近若干帧（含缩略图、文本与元素表，不含全图）。"""
         count = _clamp_int(limit, 1, FRAMES_LIMIT_MAX, 12)
         return {
             "ok": True,
@@ -619,7 +1149,7 @@ class PreviewService:
         count = _clamp_int(limit, 1, CLIPBOARD_LIMIT_MAX, 20)
         with self._lock:
             config = copy.deepcopy(self._config)
-        sources = config.get("sources") or {}
+        sources = self._sources(config)
         return {
             "ok": True,
             "available": _safe_available(self._clipboard),
@@ -637,8 +1167,34 @@ class PreviewService:
             "minutes": self._store.activity(count),
         }
 
+    def uia_test(self, hwnd: int = 0, max_elements: int = 0) -> dict[str, Any]:
+        """手动读一次可访问性树（界面「测试读取」按钮用），不改动存储。"""
+        reader = self._uia
+        if not _safe_available(reader):
+            detail = _safe_detail(reader) or "UI Automation 不可用"
+            return {"ok": False, "error": detail, "snapshot": None}
+        try:
+            snapshot = reader.read(hwnd=int(hwnd or 0))
+        except Exception as e:  # noqa: BLE001 - 手动测试失败只返回原因
+            logger.warning("手动读取可访问性树失败: %s", e)
+            return {"ok": False, "error": f"读取失败: {e}", "snapshot": None}
+        if snapshot is None:
+            return {"ok": False, "error": "未获取到可访问性树", "snapshot": None}
+        error = str(getattr(snapshot, "error", "") or "")
+        text = str(getattr(snapshot, "text", "") or "")
+        if error and not text:
+            return {"ok": False, "error": error, "snapshot": None}
+        limit = _clamp_int(max_elements, 1, UIA_TEST_NODE_LIMIT_MAX, UIA_TEST_NODE_LIMIT)
+        try:
+            payload = reader.snapshot_dict(snapshot, nodes_limit=limit)
+        except Exception as e:  # noqa: BLE001 - 序列化失败返回原始摘要
+            logger.warning("序列化可访问性树失败: %s", e)
+            payload = self._uia_frame_info(snapshot, True) or {}
+        self._last_uia = self._uia_frame_info(snapshot, True)
+        return {"ok": True, "error": error, "snapshot": payload}
+
     def export(self, agent_id: str = "default-agent", version: str = "") -> dict[str, Any]:
-        """导出预览快照（手动触发；只含缩略图与 OCR，不含全图）。"""
+        """导出预览快照（手动触发；只含缩略图与文本，不含全图）。"""
         config = self.config
         frames_limit = _clamp_int(config.get("max_frames"), 1, FRAMES_LIMIT_MAX, 12)
         return {
