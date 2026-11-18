@@ -1093,6 +1093,47 @@ journalctl -u axeuh-dsh -n 80 --no-pager | grep -i 'skipping profile bundle\|err
 - 服务端日志出现 `POST /login 200`，随后 `/mobile/` 与 `/api/screen/*` 返回 200。
 - 删除临时 `server_url` 后冷启动 App，仍能加载实例域名（证明修复生效）。
 
+## 症状 22：App 启动时正常，过一会全部请求又打回 127.0.0.1
+
+**现象**
+
+- App 刚打开时能连实例域名：音频上传、通知流、`/mobile/` 都正常。
+- 过几十秒后日志开始刷 `Failed to connect to localhost/127.0.0.1:8768`：
+  提醒同步、通知历史回填、感知事件上传、音频缓存补传全部失败。
+- `adb logcat` 里同一个进程先出现目标域名的成功请求，随后又出现 127.0.0.1 失败。
+
+**根因（2026-11-18 修复，commit `e2dd758`）**
+
+- 手机 `axeuh_prefs` 里只有 `network_config_v1`，**没有旧版 `server_url` 键**。
+- `ServerConfig.init()` 在 `server_url` 缺键时会无条件把 `BASE_URL` 重置成默认
+  `http://localhost:8768`。
+- `DataCollectorService.onCreate`、`ReminderStore.syncFromServer`（每 5 秒）、
+  `NotificationHistoryBackfill.pullTail` 都各自调用 `ServerConfig.init()`；每次调用都把
+  `MainActivity`/`TierRuntime` 已按网络层对齐的地址打回 localhost。所以表现为
+  「启动时能用、过一会全部连接失败」。
+
+**判据**
+
+- `adb shell run-as com.xehuri.kinship cat shared_prefs/axeuh_prefs.xml`：
+  `network_config_v1` 存在且 active tier 正确，但**没有 `server_url`**。
+- `adb logcat` 先出现实例域名请求，随后同一 PID 反复出现
+  `Failed to connect to localhost/127.0.0.1:8768`。
+- 服务端此时仍正常，只是收不到 App 的新请求。
+
+**处置**
+
+1. 安装包含 `e2dd758` 的新 APK。新代码新增 `initServerBaseUrl(context)`（`ServerConfig.init`
+   + `hydrateServerBaseUrl`），并替换 5 个生产入口：`MainActivity`、`SettingsViewModel`、
+   `DataCollectorService`、`ReminderStore`、`NotificationHistoryBackfill`。
+2. 代码约定：后台/冷启动入口禁止裸调 `ServerConfig.init()`；新增入口必须用
+   `initServerBaseUrl(context)`。
+3. 不需要写临时 `server_url`；该键缺失是正常状态，`network_config_v1` 才是真源。
+
+**验证**
+
+- `adb logcat` 连续观察 1 分钟以上，`127.0.0.1:8768` 命中数为 0，实例域名请求持续存在。
+- 采集服务保持前台运行，提醒板/通知历史同步不再报连接失败。
+
 ### H1 2026-10-08 之前的 Windows 时代
 
 当时的生产实例（历史值）运行在 Windows 11，后端 HTTPS 为 8767，助手由旧版自建服务承载，公网入口是 VPS nginx + frps 20077，Python 环境是 conda `axeuh-multi-agent`，证书用 certbot 或宝塔，进程管理用 `start.bat` / `start.ps1`。这些路径在 Ubuntu 迁移后全部失效。

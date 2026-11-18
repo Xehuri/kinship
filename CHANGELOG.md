@@ -4,6 +4,10 @@
 
 Kinship / 知己文字品牌批（2026-10-24）：产品名、作者名与公开域名的可见文本切换，技术标识、运行时路径与 `config.yaml` 保持不变。
 
+### 修复
+
+- **App 后台入口把服务器地址重置成 127.0.0.1（2026-11-18）**：`ServerConfig.init()` 在只有 `network_config_v1`、没有旧版 `server_url` 键时会无条件把 `BASE_URL` 重置为默认 `http://localhost:8768`；`DataCollectorService`、`ReminderStore`（5 秒节拍）、`NotificationHistoryBackfill` 启动/轮询时调用 `init()`，把 `MainActivity`/`TierRuntime` 已对齐的 hxy 地址打回 127.0.0.1，表现为「刚打开能用、过一会全部连接失败」。新增 `initServerBaseUrl(context)`（`init` + `hydrate`）并替换 5 个生产入口，补 `ServerBaseUrlInitTest` 覆盖「只有 tier 配置、无 `server_url`」及重复调用不回落；顺带校正两处陈旧的默认 URL 测试断言。提交 `e2dd758`。
+
 ### 新增
 
 - **修复 dsh 原生工具授权在 dsh 重启后永久失效（2026-11-18）**：dsh 的 `kinship-bridge` 只把后端地址 + service token 放在内存（不落盘是有意的安全设计），所以 dsh 一重启凭据就没了；但后端只在「boot / ai_backend 变更 / 建号 / dsh 健康探针 offline→online 跃迁」四个时机推送。15 秒间隔的健康探针很容易完全错过一次几秒的重启（没有离线采样 = 没有跃迁），于是工具面（手机通知、提醒板、TTS）一直报「Kinship 桥尚未收到后端的工具授权」，直到后端或 dsh 再重启。
