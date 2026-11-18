@@ -28,6 +28,7 @@ import com.xehuri.kinship.service.state.SensorStateHolder
 import com.xehuri.kinship.config.ServerConfig
 import com.xehuri.kinship.transport.TierConfig
 import com.xehuri.kinship.transport.TierStore
+import com.xehuri.kinship.transport.hydrateServerBaseUrl
 import com.xehuri.kinship.util.HintTonePlayer
 import com.xehuri.kinship.wakeword.LocalKwsEngine
 import com.xehuri.kinship.widget.AiNotifyWidget
@@ -1481,6 +1482,9 @@ class SettingsViewModel(
      */
     private fun loadInitialState() {
         ServerConfig.init(appContext)
+        // 登录地址真源：network_config_v1 中启用的网络层（TierRuntime 异步 bootstrap 之前先对齐，
+        // 否则本 ViewModel 创建后 ServerConfig.update(url) 不会再刷新 _serverUrl）。
+        hydrateServerBaseUrl(appContext)
         val axeuhPrefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val sensorPrefs = appContext.getSharedPreferences(PREFS_SENSORS, Context.MODE_PRIVATE)
         val dataPrefs = appContext.getSharedPreferences(PREFS_DATA_COLLECTOR, Context.MODE_PRIVATE)
@@ -1570,12 +1574,16 @@ class SettingsViewModel(
      */
     private suspend fun performLogin(username: String, password: String): String? =
         withContext(Dispatchers.IO) {
+            // 每次登录都从 ServerConfig.BASE_URL 现取地址（tier 运行时可能已切层），
+            // 不用创建时缓存的 _serverUrl，也不直接用它拼 URL。
+            _serverUrl.value = ServerConfig.BASE_URL
             try {
                 val body = JSONObject().apply {
                     put("username", username)
                     put("password", password)
                 }
-                val response = httpClient.post("${_serverUrl.value}/login", body.toString())
+                val response =
+                    httpClient.post("${ServerConfig.BASE_URL.trimEnd('/')}/login", body.toString())
                 val json = JSONObject(response)
                 if (json.optBoolean("success", false) && !json.isNull("token")) {
                     json.getString("token")
