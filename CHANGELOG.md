@@ -6,6 +6,8 @@ Kinship / 知己文字品牌批（2026-10-24）：产品名、作者名与公开
 
 ### 新增
 
+- **同机多实例部署手册（2026-11-18）**：新增 [docs/ops/multi-instance.md](docs/ops/multi-instance.md)，把「同一台机器上为第二位使用者再部署一套 Kinship」写成可执行手册：共享/隔离矩阵、AI 根初始化、dsh 九个 `link:` 包与 bridge 环境变量、后端 unit 的环境变量与 BindPaths 私有挂载、无浏览器向导的 auth/onboarding 预置、Caddy + lego DNS-01 证书 + A/AAAA/ddns、验证清单与回滚。文档使用占位符，不含真实主机路径或凭据；实例实际值另存于实例根 `DEPLOY.md`（不入公开仓）。
+
 - **数据预览升级：UI Automation 结构化文本 + 可切换 OCR + 事件驱动采集（2026-11-18）**：按 screenpipe 的采集思路重做本机预览——不按固定帧率录屏，而是事件触发采样；像素只是证据，真正给 AI 用的是同一时刻从操作系统读到的结构化文本。
   - UI Automation（新增 `desktop/pc-sensor/pc_sensor/preview/uia.py`）：读焦点窗口的应用名 / 窗口标题 / URL / 元素树（role/name/value/rect/depth）与拼接文本 hash；只读、不点击、不注入。每次读取在独立工作线程 + 1.5 秒超时隔离（超时只丢这一帧、worker 标 stale、下次重建）。三条安全线：`sys.stdout` 改道（`uiautomation` 会往 stdout 打字，脏行会破坏 stdio 协议）、`Logger.SetLogFile("")`（不在工作目录留 `@AutomationLog.txt`）、`comtypes.client.gen_dir = None`（不写磁盘代码缓存）。非 Windows 明确显示「UI Automation 仅 Windows 支持」。
   - 可切换 OCR（重写 `desktop/pc-sensor/pc_sensor/preview/ocr.py`）：`auto` / `winsdk` / `tesseract` / `rapidocr` / `off` 五档，状态里逐项给出可用性与中文原因；**选定具体引擎时不静默回退**。tesseract 默认 `--psm 3` + 2 倍灰度放大（本机 13–15px 中文界面文本相似度 0.647 → 0.835）；新增 RapidOCR（PP-OCRv4 + ONNX Runtime，离线、随安装包分发）。OCR 输入从「1280 宽 JPEG 全屏」改成「焦点窗口裁剪 + 原生分辨率」，并加像素指纹缓存与 8 秒最小间隔限流。
@@ -95,6 +97,7 @@ Kinship / 知己文字品牌批（2026-10-24）：产品名、作者名与公开
 
 ### 修复
 
+- **Android App 已配置网络层仍登录 127.0.0.1（2026-11-18，commit `59a0315`）**：旧版 App 把服务器地址缓存在 `SettingsViewModel._serverUrl`，只在创建时从 `ServerConfig.BASE_URL` 初始化；而 `network_config_v1` 的选中层要等 `DataCollectorService` 里的 `TierRuntime` 异步 bootstrap 才写入 `ServerConfig`。登录门禁先于 bootstrap，于是即使网络页已配置第二个实例，登录仍请求默认 `http://localhost:8768`；服务端只能看到 `/health`，没有 `/login`。修复：新增纯函数 `preferredLoginBaseUrl()` 与 `hydrateServerBaseUrl()`，`MainActivity` 冷启动和 `SettingsViewModel` 初始化时先从网络层对齐 `ServerConfig.BASE_URL`，`performLogin` 每次现取地址而不使用缓存的 `_serverUrl`。新增 6 条单测，transport 130 条与 SettingsViewModel 20 条回归通过；debug APK 重建后真机验证：删除临时 `server_url` 仍能冷启动加载实例域名并登录。排查步骤见 [docs/ops/troubleshoot.md](docs/ops/troubleshoot.md) 症状 21 / H12；旧 APK 不可继续分发。
 - **公开仓 CI 转绿（2026-11-18）**：两条独立根因。
   - 前端：`frontend/mobile/tests/unit/api/backend.test.ts` 的 `options` 回退期望仍是旧的两项清单，而实现契约已是 `opencode / loom / dsh`，导致 CI 的前端 job 长期红。只改这一条期望，实现零改动。
   - Stratum 契约：`ai-template` 4 个文件共 6 处把 `--type` 写成 `claim|card` / `claim|card|report|block`，真实解析器只接受单值，CI 的 stratum job 因此在 ubuntu 与 windows 双双失败。改为单值示例（`--type claim`）并注明 `card` / `report` / `block` 逐类查询。

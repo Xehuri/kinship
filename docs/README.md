@@ -1,6 +1,6 @@
 # 文档索引
 
-> 最后更新：2026-11-17。中文是默认入口；English README 是摘要镜像。
+> 最后更新：2026-11-18。中文是默认入口；English README 是摘要镜像。
 >
 > 本文只列公开文档。内部运维、迁移记录、生产拓扑、研究草稿和私有组件文档不在此索引中，也不在公开树承诺范围内。
 >
@@ -29,6 +29,7 @@
 | [ops/backup-restore.md](ops/backup-restore.md) | 备份对象、恢复顺序与校验 |
 | [ops/system-config-hot-reload.md](ops/system-config-hot-reload.md) | 配置热更新与回滚 |
 | [ops/dsh-production-rollout.md](ops/dsh-production-rollout.md) | 把 Kinship 的 AI 切到生产 dsh：准备、重启、绑定、切流、回滚 |
+| [ops/multi-instance.md](ops/multi-instance.md) | 同机部署第二个 Kinship 实例：AI 根、dsh profile、后端单元、入口与回滚 |
 | [ops/flow-retirement.md](ops/flow-retirement.md) | flow 面退役的配置开关、观察期与回滚步骤 |
 
 ### 开发者

@@ -1054,6 +1054,45 @@ journalctl -u axeuh-dsh -n 80 --no-pager | grep -i 'skipping profile bundle\|err
 
 > 本节保留原《部署踩坑与注意事项》的历史事件，供追溯。它不是现行操作依据；现行处置见上文章节。
 
+## 症状 21：App 已配置网络层但登录仍请求 127.0.0.1
+
+**现象**
+
+- App「设置 → 网络」里已经添加并应用了实例域名（连接测试能通，服务器日志有 `/health`）。
+- 点登录一直失败；服务端访问日志只有 `GET /health`，**没有 `POST /login`**。
+- App 登录页显示的服务器地址仍是 `127.0.0.1` 或 `http://localhost:8768`。
+
+**根因（2026-11-18 修复，commit `59a0315`）**
+
+- 网络层配置保存在 `axeuh_prefs` 的 `network_config_v1`，但旧版登录页的
+  `SettingsViewModel._serverUrl` 只在创建时从 `ServerConfig.BASE_URL` 初始化。
+- `ServerConfig.init()` 只读 legacy `server_url`；按网络层切地址的 `TierRuntime`
+  在 `DataCollectorService` 启动后才异步 bootstrap，登录页创建时还没跑。
+- 因此无论网络页怎么改，登录请求都发往默认 `http://localhost:8768`。
+
+**判据**
+
+- `adb shell run-as com.xehuri.kinship cat shared_prefs/axeuh_prefs.xml`：
+  `network_config_v1` 里有正确的实例层，`selection.activeTierId` 也指向它。
+- 服务端 access log 只有 `/health`，没有 `/login`；App 状态显示登录已失效/未登录。
+- `adb logcat` 里登录时没有目标域名的 HTTP 请求。
+
+**处置**
+
+1. 安装包含 `59a0315` 的新 APK（旧包重装会复现）；新代码在 `MainActivity` 冷启动和
+   `SettingsViewModel` 初始化时用 `network_config_v1` 对齐 `ServerConfig.BASE_URL`，
+   登录每次现取地址。
+2. 临时救急（仅调试机）：用 `adb run-as` 往 `axeuh_prefs.xml` 写
+   `server_url=https://<INSTANCE_DOMAIN>:8443`，重启 App 后登录页会显示该地址；
+   这属于绕过，不是修复。
+3. 也可以让使用者在手机浏览器打开 `https://<INSTANCE_DOMAIN>/mobile/` 登录，作为
+   临时可用入口。
+
+**验证**
+
+- 服务端日志出现 `POST /login 200`，随后 `/mobile/` 与 `/api/screen/*` 返回 200。
+- 删除临时 `server_url` 后冷启动 App，仍能加载实例域名（证明修复生效）。
+
 ### H1 2026-10-08 之前的 Windows 时代
 
 当时的生产实例（历史值）运行在 Windows 11，后端 HTTPS 为 8767，助手由旧版自建服务承载，公网入口是 VPS nginx + frps 20077，Python 环境是 conda `axeuh-multi-agent`，证书用 certbot 或宝塔，进程管理用 `start.bat` / `start.ps1`。这些路径在 Ubuntu 迁移后全部失效。
@@ -1112,3 +1151,12 @@ Loom 在部分环境下收到 SIGTERM 后不退出，systemd 会停在 `deactiva
 ### H11 2026-11-17 dsh profile 插件安装裁掉 Kinship 包
 
 主 profile 安装 `dsh-state-notifier 0.7.0` 时，pnpm 把 `sync-profile.sh` 之前拷入、但未在 `package.json` 声明的六个插件包与 bundle 移入 `node_modules/.ignored/`（`Packages: +5 -7`）；HMR 热重载后 `kinship-bridge` 无法解析，18765 关闭，后端 00:50:55 起降级。恢复方式是改用 `link:` 依赖（见症状 19 与 [dsh-production-rollout.md](dsh-production-rollout.md) 第 9 节）；只重启 dsh 无效。
+
+### H12 2026-11-18 App 登录地址缓存
+
+旧版 Android App 把登录地址缓存在 `SettingsViewModel._serverUrl`，而网络层地址由
+`TierRuntime` 在采集服务里异步写入 `ServerConfig.BASE_URL`；登录门禁先于该 bootstrap，
+于是 `network_config_v1` 已配置新实例时登录仍打默认 `127.0.0.1:8768`。服务端只能看到
+`/health`。修复 commit `59a0315`：新增 `preferredLoginBaseUrl()` / `hydrateServerBaseUrl()`，
+`MainActivity` 与 `SettingsViewModel` 初始化先按网络层对齐，`performLogin` 每次现取
+`ServerConfig.BASE_URL`；旧 APK 必须替换，不能继续分发。

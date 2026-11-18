@@ -24,6 +24,9 @@
 > `axeuh-dsh` active（18765 bridge / 3080 Web），`axeuh-loom` 为 `failed`/`disabled`、
 > 编排器 `loom=blocked (disabled)`，`/health.loom.status=unknown`。这四项都是预期状态，不是故障。
 
+> 同机第二个实例（另一位使用者）的部署步骤、隔离边界与回滚见
+> [multi-instance.md](multi-instance.md)。
+
 ## 1. 结论先行
 
 - Kinship 后端不访问 `https://dsh.xehuri.top:8443/`。它只访问 `kinship-bridge` 的 loopback

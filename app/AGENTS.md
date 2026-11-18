@@ -415,6 +415,7 @@ TTS 音频由后端合成、在 WebView 内的网页播放器（Web Audio）播�
 - `TierSelector`：AUTO_CHAIN 活跃优先 + 30s 冷却；PINNED 永不自动切；P2P 恒 `Skipped`；仅 `IOException` 触发换层。
 - `TierRuntime`：`DataCollectorService` 启动时 `bootstrap()`，每 5 分钟 `refresh(force=false)`；`AppHttpClient.onTransportFailure(origin)` 触发一次强制重选；apply 只写内存。
 - `TierSettingsController`：网络设置页写入口，只落 `network_config_v1`。
+- 登录/首屏地址：`preferredLoginBaseUrl()` / `hydrateServerBaseUrl()` 在 `MainActivity` 冷启动与 `SettingsViewModel` 初始化时先把 `network_config_v1` 的选中层写入 `ServerConfig.BASE_URL`；`performLogin` 每次现取 `ServerConfig.BASE_URL`，不要用 ViewModel 创建时缓存的 `_serverUrl`（2026-11-18 修复，commit `59a0315`）。
 - `TierProbe`：按 `tier.family` 选择 IPv4/IPv6 优先 DNS（AUTO 保持系统顺序）；允许路由回退（retry=true），connect 3s / read 5s / call 10s；`probeAll` 并发探测且保持配置顺序。
 - P2P 现状（2026-11-17 核对）：`transport/` 侧仍只有 `TierKind.P2P` + `TierTarget.Peer` 类型化占位，设置页把 P2P 层显示为「未接入，后续统一做」且不进入保存列表；但**独立的 `p2p/` 包已是一套真实 WebRTC 数据面**（信令 + 传输 + 音频分片，由 `DataCollectorService` 启动 `P2pWebRtcManager`、`AudioCollector.trySendCachedViaWebRtc` 在 FORCE_FRP 之外补传离线碎片），启停由服务端 `p2p.enabled` / `webrtcEnabled` / `signalUrl` 三元门控（`P2pWebRtcPolicy.shouldStart`）。两处描述不要混为一谈。
 

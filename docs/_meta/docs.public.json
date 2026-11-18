@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated": "2026-11-17",
+  "updated": "2026-11-18",
   "scope": "public-docs-only",
   "notes": "Only public documentation is listed. Internal, migration, production-topology, and research documents are intentionally absent.",
   "docs": [
@@ -84,6 +84,13 @@
     {
       "path": "ops/dsh-production-rollout.md",
       "title": "dsh 生产接入手册",
+      "audience": "operator",
+      "status": "ready",
+      "language": "zh"
+    },
+    {
+      "path": "ops/multi-instance.md",
+      "title": "同机多实例部署",
       "audience": "operator",
       "status": "ready",
       "language": "zh"
