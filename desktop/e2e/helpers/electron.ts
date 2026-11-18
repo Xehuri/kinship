@@ -70,7 +70,12 @@ async function waitForSpaWindow(
     const pages = app.windows()
     const settingsUrl = await readSettingsUrl(app)
     if (settingsUrl === null) {
-      if (pages.length === 1) return pages[0]
+      // 没有可用的设置页 URL：通常是设置页 WebContentsView 还没导航（about:blank），
+      // 或者根本没配置服务器。优先返回主窗口（about:blank），避免和设置页视图的
+      // 创建时机赛跑；两个窗口的场景由 smoke 自己按 BrowserWindow 数量断言。
+      const blank = pages.find((page) => page.url() === 'about:blank')
+      if (blank !== undefined) return blank
+      if (pages.length >= 1) return pages[0]
     } else {
       const settingsPage = pages.find((page) => page.url() === settingsUrl)
       const spaPage = pages.find((page) => page !== settingsPage)

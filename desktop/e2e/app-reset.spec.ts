@@ -62,6 +62,9 @@ test('resets all local parameters and returns to the first-run setup', async () 
   try {
     const settings = await getSettingsPage(desktop)
     await settings.waitForText('桌面设置')
+    // 左侧栏是标签分页：健康条只在「PC 采集端」这一页里
+    await settings.click('[data-test="nav-sensor"]')
+    await settings.waitForSelector('#section-sensor')
     await waitForReadySensor(settings)
 
     await settings.click('[data-test="save-all"]')

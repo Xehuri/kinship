@@ -668,6 +668,29 @@ test('settings render the data preview section with history, detail and UIA targ
     )
     expect(ocrText).toContain('假引擎预览 OCR 文本')
 
+    // OCR 条目「在详情中查看」：落到记录详情并自动定位 OCR 子标签
+    await settings.click('[data-test="preview-ocr-open-detail"][data-frame-id="f1"]')
+    await settings.waitForSelector('[data-test="preview-panel-detail"]', 10_000)
+    await settings.waitForSelector('[data-test="preview-frame-ocr-text"]', 15_000)
+    const detailOcrFromList = await settings.evaluate(
+      `document.querySelector('[data-test="preview-frame-ocr-text"]')?.textContent ?? ''`,
+    )
+    expect(detailOcrFromList).toContain('假引擎预览 OCR 文本')
+
+    // 没有 OCR 的帧（f2 空闲兜底帧）：详情 OCR 子标签给出原因与回到列表的入口
+    await settings.click('[data-test="preview-tab-history"]')
+    await settings.waitForSelector('[data-test="preview-history-item"][data-frame-id="f2"]', 10_000)
+    await settings.click('[data-test="preview-history-item"][data-frame-id="f2"]')
+    await settings.waitForSelector('[data-test="preview-panel-detail"]', 10_000)
+    await settings.click('[data-test="preview-detail-tab-ocr"]')
+    await settings.waitForSelector('[data-test="preview-detail-ocr-empty"]', 10_000)
+    const emptyReason = await settings.evaluate(
+      `document.querySelector('[data-test="preview-detail-ocr-empty-reason"]')?.textContent ?? ''`,
+    )
+    expect(emptyReason).toContain('没有 OCR')
+    await settings.click('[data-test="preview-detail-open-ocr-list"]')
+    await settings.waitForSelector('[data-test="preview-panel-ocr"]', 10_000)
+
     // 查看日志：工具条入口直接打开日志面板（以前藏在健康条详情里）
     await settings.click('[data-test="preview-open-logs"]')
     await settings.waitForSelector('[data-test="log-viewer"]', 15_000)
