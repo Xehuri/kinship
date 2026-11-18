@@ -493,12 +493,42 @@ test('settings render the data preview section with history, detail and UIA targ
     expect(sectionText).toContain('数据预览')
     expect(sectionText).toContain('不上传服务器')
 
-    // 采集历史列表：假引擎种子 2 帧
+    // 采集历史列表：假引擎种子 2 帧（等就绪后再数，避免历史首帧先到的竞态）
     await settings.waitForSelector('[data-test="preview-history-list"]', 20_000)
+    await expect
+      .poll(
+        async () =>
+          settings.evaluate(`document.querySelectorAll('[data-test="preview-history-item"]').length`),
+        { timeout: 20_000 },
+      )
+      .toBeGreaterThanOrEqual(2)
     const initialCount = await settings.evaluate(
       `document.querySelectorAll('[data-test="preview-history-item"]').length`,
     )
     expect(initialCount).toBeGreaterThanOrEqual(2)
+
+    // 标签页结构：一行工具条 + 七个标签 + 只渲染当前面板
+    await settings.waitForSelector('[data-test="preview-tabs"]')
+    const tabKeys = await settings.evaluate(
+      `Array.from(document.querySelectorAll('[data-test="preview-tabs"] [role="tab"]')).map((tab) => tab.getAttribute('data-test') ?? '')`,
+    )
+    expect(tabKeys).toEqual([
+      'preview-tab-history',
+      'preview-tab-detail',
+      'preview-tab-ocr',
+      'preview-tab-apps',
+      'preview-tab-clipboard',
+      'preview-tab-activity',
+      'preview-tab-settings',
+    ])
+    expect(
+      await settings.evaluate(
+        `document.querySelector('[data-test="preview-panel-history"]') !== null`,
+      ),
+    ).toBe(true)
+    expect(
+      await settings.evaluate(`document.querySelector('[data-test="preview-panel-ocr"]') !== null`),
+    ).toBe(false)
 
     // 实时：假引擎每 1.5s 推一帧，列表在 15s 内增长，徽标进入 live 态
     await expect
@@ -521,6 +551,13 @@ test('settings render the data preview section with history, detail and UIA targ
     // 选中历史里的 f1，详情展示该帧的结构化文本与触发原因
     await settings.waitForSelector('[data-test="preview-history-item"][data-frame-id="f1"]')
     await settings.click('[data-test="preview-history-item"][data-frame-id="f1"]')
+    // 点历史行会自动切到「记录详情」标签
+    await settings.waitForSelector('[data-test="preview-panel-detail"]', 15_000)
+    expect(
+      await settings.evaluate(
+        `document.querySelector('[data-test="preview-panel-history"]') !== null`,
+      ),
+    ).toBe(false)
     await settings.waitForSelector('[data-test="preview-detail-text"]', 15_000)
     const detailText = await settings.evaluate(
       `document.querySelector('[data-test="preview-detail-text"]')?.textContent ?? ''`,
@@ -550,6 +587,9 @@ test('settings render the data preview section with history, detail and UIA targ
       `document.querySelector('[data-test="preview-capture-message"]')?.textContent ?? ''`,
     )
     expect(captureMessage).toContain('已采集一帧')
+    // 回历史标签确认 manual 帧进入列表
+    await settings.click('[data-test="preview-tab-history"]')
+    await settings.waitForSelector('[data-test="preview-panel-history"]')
     await expect
       .poll(
         async () =>
@@ -560,8 +600,9 @@ test('settings render the data preview section with history, detail and UIA targ
       )
       .toBe(true)
 
-    // 更多设置里：OCR 引擎不可用带原因，切换后即时保存
-    await settings.click('[data-test="preview-advanced-toggle"]')
+    // 采集设置标签：OCR 引擎不可用带原因，切换后即时保存
+    await settings.click('[data-test="preview-tab-settings"]')
+    await settings.waitForSelector('[data-test="preview-panel-settings"]', 10_000)
     await settings.waitForSelector('[data-test="preview-ocr-engine"]', 10_000)
     const engineOptions = await settings.evaluate(
       `Array.from(document.querySelectorAll('[data-test="preview-ocr-engine"] option')).map((option) => option.textContent ?? '')`,
@@ -578,6 +619,9 @@ test('settings render the data preview section with history, detail and UIA targ
       )
       .toBe(true)
 
+    // 回到「记录详情」标签再做 UIA 读取（面板按标签渲染，切走会重置局部状态）
+    await settings.click('[data-test="preview-tab-detail"]')
+    await settings.waitForSelector('[data-test="preview-panel-detail"]', 10_000)
     // 读取 UIA：3 秒倒计时后读前台窗口，结果显示应用与节点
     await settings.click('[data-test="preview-uia-test"]')
     await settings.waitForSelector('[data-test="preview-uia-countdown"]', 5_000)
@@ -608,29 +652,50 @@ test('settings render the data preview section with history, detail and UIA targ
       )
       .toBe(true)
 
+    // OCR 文本标签：列表来自最近命中 OCR 的帧，展开看全文
+    await settings.click('[data-test="preview-tab-ocr"]')
+    await settings.waitForSelector('[data-test="preview-panel-ocr"]', 10_000)
+    await settings.waitForSelector('[data-test="preview-ocr-list"]', 20_000)
+    const ocrStatus = await settings.evaluate(
+      `document.querySelector('[data-test="preview-ocr-status"]')?.textContent ?? ''`,
+    )
+    expect(ocrStatus).toContain('实际引擎')
+    expect(ocrStatus).toContain('有 OCR 文本')
+    await settings.click('[data-test="preview-ocr-toggle"]')
+    await settings.waitForSelector('[data-test="preview-ocr-text"]', 15_000)
+    const ocrText = await settings.evaluate(
+      `document.querySelector('[data-test="preview-ocr-text"]')?.textContent ?? ''`,
+    )
+    expect(ocrText).toContain('假引擎预览 OCR 文本')
+
+    // 查看日志：工具条入口直接打开日志面板（以前藏在健康条详情里）
+    await settings.click('[data-test="preview-open-logs"]')
+    await settings.waitForSelector('[data-test="log-viewer"]', 15_000)
+    await settings.click('[data-test="log-close"]')
+    await expect
+      .poll(
+        async () =>
+          settings.evaluate(`document.querySelector('[data-test="log-viewer"]') === null`),
+        { timeout: 10_000 },
+      )
+      .toBe(true)
+
     mkdirSync(ARTIFACTS_DIR, { recursive: true })
     const stamp = Date.now()
-    // 收起「更多设置」，把「采集历史 + 记录详情」两栏滚进视口再截图（首屏证据）
-    await settings.click('[data-test="preview-advanced-toggle"]')
     await sleep(250)
-    await settings.evaluate(
-      `document.querySelector('[data-test="preview-history-item"][data-frame-id="f1"]')?.scrollIntoView({ block: 'center', behavior: 'instant' })`,
-    )
+    await settings.screenshot(join(ARTIFACTS_DIR, `settings-preview-ocr-${stamp}.png`))
+    await settings.click('[data-test="preview-tab-history"]')
+    await settings.waitForSelector('[data-test="preview-panel-history"]')
     await sleep(300)
     await settings.screenshot(join(ARTIFACTS_DIR, `settings-preview-${stamp}.png`))
-    await settings.click('[data-test="preview-detail-tab-text"]')
-    await sleep(200)
-    await settings.evaluate(
-      `document.querySelector('[data-test="preview-detail-text"]')?.scrollIntoView({ block: 'center', behavior: 'instant' })`,
-    )
-    await sleep(250)
+    await settings.click('[data-test="preview-tab-detail"]')
+    await settings.waitForSelector('[data-test="preview-detail-text"]', 15_000)
+    await sleep(300)
     await settings.screenshot(join(ARTIFACTS_DIR, `settings-preview-detail-${stamp}.png`))
-    // 工具条与计数行（实时徽标 + 立即采集）单独截一张
-    await settings.evaluate(
-      `document.querySelector('[data-test="preview-toolbar"]')?.scrollIntoView({ block: 'start', behavior: 'instant' })`,
-    )
+    await settings.click('[data-test="preview-tab-settings"]')
+    await settings.waitForSelector('[data-test="preview-panel-settings"]')
     await sleep(250)
-    await settings.screenshot(join(ARTIFACTS_DIR, `settings-preview-toolbar-${stamp}.png`))
+    await settings.screenshot(join(ARTIFACTS_DIR, `settings-preview-settings-${stamp}.png`))
   } finally {
     await desktop.close()
     await sensor.close()
