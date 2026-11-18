@@ -616,6 +616,41 @@ def test_preview_config_set_persists_and_syncs_runtime(preview, tmp_path):
     assert service.running is False
 
 
+def test_preview_config_set_ocr_trigger_four_keys(preview, tmp_path):
+    """preview.config.set 接受四个触发键，status.ocr.trigger 回显并落盘。"""
+    service = preview()
+    handler, _manager = make_handler(preview=service)
+
+    response = handler.dispatch(
+        request(
+            36,
+            "preview.config.set",
+            {
+                "patch": {
+                    "ocr_trigger_mode": "always",
+                    "ocr_min_chars": 120,
+                    "ocr_min_lines": 4,
+                    "ocr_force_processes": [" Notepad.EXE ", "notepad.exe"],
+                }
+            },
+        )
+    )
+
+    assert response["ok"] is True
+    trigger = response["result"]["status"]["ocr"]["trigger"]
+    assert trigger == {
+        "mode": "always",
+        "min_chars": 120,
+        "min_lines": 4,
+        "force_processes": ["notepad.exe"],
+    }
+    saved = json.loads((tmp_path / "preview_config.json").read_text(encoding="utf-8"))
+    assert saved["ocr_trigger_mode"] == "always"
+    assert saved["ocr_min_chars"] == 120
+    assert saved["ocr_min_lines"] == 4
+    assert saved["ocr_force_processes"] == ["notepad.exe"]
+
+
 def test_preview_frames_and_frame_image(preview):
     service = preview()
     assert service.capture_once() is True
@@ -635,6 +670,7 @@ def test_preview_frames_and_frame_image(preview):
         "process",
         "title",
         "ocr",
+        "ocr_skip",
         "trigger",
         "trigger_detail",
         "text_source",
@@ -981,7 +1017,7 @@ def test_run_stdio_emits_status_events_when_enabled():
 # 采集历史 / 单帧详情 / 立即采集 / 窗口枚举 / 预览帧事件
 # ============================================================
 
-# preview.history 摘要字段顺序（契约 §1.1 + text_head）
+# preview.history 摘要字段顺序（契约 §1.1 + text_head / ocr_skip）
 SUMMARY_FIELDS = [
     "id",
     "ts",
@@ -998,6 +1034,7 @@ SUMMARY_FIELDS = [
     "aligned",
     "deduped_hits",
     "text_head",
+    "ocr_skip",
 ]
 
 

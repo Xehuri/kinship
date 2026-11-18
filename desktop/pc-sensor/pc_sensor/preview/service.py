@@ -7,8 +7,11 @@
   手动。硬检查点（``app_switch`` / ``window_focus`` / ``clipboard`` / ``idle`` /
   ``manual``）不受最小间隔限制；软触发（``typing_pause`` / ``visual_change``）
   至少间隔 ``min_interval_seconds``，避免打字、动画造成采集风暴。
-- **文本优先**：先读 Windows UI Automation 可访问性树；树文本"薄"（少于
-  ``MIN_UIA_CHARS`` 字符）、终端类应用或读不到树时才回退 OCR。
+- **文本优先**：先读 Windows UI Automation 可访问性树；树文本"薄"、终端类
+  应用或读不到树时才回退 OCR。触发条件可配置（``ocr_trigger_mode`` /
+  ``ocr_min_chars`` / ``ocr_min_lines`` / ``ocr_force_processes``）：默认按
+  字符数判断，也可按非空行数判断或每帧都跑 OCR；未跑 OCR 的原因写入帧的
+  ``ocr_skip``。
 - **同帧配对**：采集前后各取一次焦点窗口，不一致就丢弃文本并在帧上标记
   ``aligned=False``，避免把上一个窗口的文字配到新窗口的截图上。
 - **内容去重**：软触发的文本 hash 与上一帧相同时不写新帧，只把事件挂到上一帧
@@ -62,6 +65,7 @@ PRIVACY_NOTICE = "所有预览数据仅保存在本机内存，不上传服务�
 # 最终文本上限（UIA 树文本 + OCR 文本再截断）
 TEXT_MAX_CHARS = 4000
 # UI Automation 文本少于该字符数视为"薄文本"，需要 OCR 兜底
+# （旧常量，保留作 ocr_min_chars 的默认值）
 MIN_UIA_CHARS = 40
 # 帧上附带的结构化节点条数上限（供界面展示元素表；详情视图需要较多节点）
 ELEMENTS_PREVIEW_LIMIT = 120
@@ -104,6 +108,8 @@ TRIGGER_PRIORITY = (
 HARD_TRIGGERS = frozenset({"app_switch", "window_focus", "clipboard", "idle", "manual"})
 SOFT_TRIGGERS = frozenset({"typing_pause", "visual_change"})
 CAPTURE_MODES = ("event", "interval")
+# OCR 触发策略：auto 按条件判断 / always 每帧都跑（仍受引擎可用性与限流约束）
+OCR_TRIGGER_MODES = ("auto", "always")
 
 # 配置字段与默认值（字段名与预览契约一致）
 DEFAULT_PREVIEW_CONFIG: dict[str, Any] = {
@@ -117,6 +123,10 @@ DEFAULT_PREVIEW_CONFIG: dict[str, Any] = {
     "ocr_engine": "auto",
     "ocr_lang": "",
     "ocr_scale": 0,
+    "ocr_trigger_mode": "auto",
+    "ocr_min_chars": MIN_UIA_CHARS,
+    "ocr_min_lines": 0,
+    "ocr_force_processes": [],
     "sources": {
         "screen": True,
         "ocr": True,
@@ -144,6 +154,14 @@ MAX_CLIPBOARD_MAX = 100
 OCR_SCALE_MIN = 0.0
 OCR_SCALE_MAX = 3.0
 OCR_LANG_MAX_CHARS = 40
+# OCR 触发阈值范围（契约 §1.1）
+OCR_MIN_CHARS_MIN = 0
+OCR_MIN_CHARS_MAX = 4000
+OCR_MIN_LINES_MIN = 0
+OCR_MIN_LINES_MAX = 400
+# 额外强制 OCR 的进程名单上限（契约：最多 20 项；单项长度是防御性上限）
+OCR_FORCE_PROCESS_LIMIT = 20
+OCR_FORCE_PROCESS_MAX_CHARS = 120
 SKIP_PROCESS_LIMIT = 50
 SKIP_PROCESS_MAX_CHARS = 120
 # 快速源采样间隔（秒）、调度线程轮询粒度（秒）与画面变化探针间隔（秒）
@@ -161,7 +179,7 @@ HISTORY_LIMIT_MAX = 60
 # 摘要里的正文开头长度（列表行展示用，压成单行）
 TEXT_HEAD_MAX_CHARS = 120
 # preview.history 与 preview.frame 事件的摘要字段顺序（契约 §1.1 的字段在前，
-# text_head 是追加字段）
+# text_head / ocr_skip 是追加字段）
 FRAME_SUMMARY_FIELDS = (
     "id",
     "ts",
@@ -178,6 +196,7 @@ FRAME_SUMMARY_FIELDS = (
     "aligned",
     "deduped_hits",
     "text_head",
+    "ocr_skip",
 )
 
 
@@ -269,6 +288,7 @@ def frame_summary(frame: dict[str, Any]) -> dict[str, Any]:
         "aligned": bool(payload.get("aligned", True)),
         "deduped_hits": _clamp_int(payload.get("deduped_hits"), 0, 2**31 - 1, 0),
         "text_head": text_head(payload.get("text")),
+        "ocr_skip": str(payload.get("ocr_skip") or ""),
     }
 
 
@@ -290,6 +310,38 @@ def _normalize_skip_processes(raw: Any) -> list[str]:
         if len(result) >= SKIP_PROCESS_LIMIT:
             break
     return result
+
+
+def _normalize_force_processes(raw: Any) -> list[str]:
+    """归一化强制 OCR 进程名单：去空白、转小写、去重、限长限数量。"""
+    if not isinstance(raw, (list, tuple)):
+        return []
+    result: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        name = item.strip().lower()
+        if not name or len(name) > OCR_FORCE_PROCESS_MAX_CHARS:
+            continue
+        if name in seen:
+            continue
+        seen.add(name)
+        result.append(name)
+        if len(result) >= OCR_FORCE_PROCESS_LIMIT:
+            break
+    return result
+
+
+def _ocr_rate_limit_skip_reason() -> str:
+    """8 秒限流导致本帧没跑 OCR 的中文原因（数值取实际限流常量）。"""
+    return f"OCR 限流：距上次识别不足 {OCR_MIN_INTERVAL_SECONDS:g} 秒，本帧跳过"
+
+
+def _process_name(process: Any) -> str:
+    """取进程 basename 并转小写（兼容 Windows 反斜杠路径）。"""
+    text = str(process or "").replace("\\", "/").strip()
+    return os.path.basename(text).strip().lower()
 
 
 def _source_entry(
@@ -356,6 +408,27 @@ def _normalize_config(raw: Any) -> dict[str, Any]:
         OCR_SCALE_MIN,
         OCR_SCALE_MAX,
         DEFAULT_PREVIEW_CONFIG["ocr_scale"],
+    )
+    trigger_mode = str(raw.get("ocr_trigger_mode") or "").strip().lower()
+    config["ocr_trigger_mode"] = (
+        trigger_mode
+        if trigger_mode in OCR_TRIGGER_MODES
+        else DEFAULT_PREVIEW_CONFIG["ocr_trigger_mode"]
+    )
+    config["ocr_min_chars"] = _clamp_int(
+        raw.get("ocr_min_chars"),
+        OCR_MIN_CHARS_MIN,
+        OCR_MIN_CHARS_MAX,
+        DEFAULT_PREVIEW_CONFIG["ocr_min_chars"],
+    )
+    config["ocr_min_lines"] = _clamp_int(
+        raw.get("ocr_min_lines"),
+        OCR_MIN_LINES_MIN,
+        OCR_MIN_LINES_MAX,
+        DEFAULT_PREVIEW_CONFIG["ocr_min_lines"],
+    )
+    config["ocr_force_processes"] = _normalize_force_processes(
+        raw.get("ocr_force_processes")
     )
     raw_sources = raw.get("sources")
     if isinstance(raw_sources, dict):
@@ -504,6 +577,10 @@ class PreviewService:
                 "ocr_engine",
                 "ocr_lang",
                 "ocr_scale",
+                "ocr_trigger_mode",
+                "ocr_min_chars",
+                "ocr_min_lines",
+                "ocr_force_processes",
             ):
                 if key in payload:
                     merged[key] = payload[key]
@@ -853,9 +930,19 @@ class PreviewService:
         if not aligned:
             uia_text = ""
         ocr_result = None
+        # 本帧未跑 OCR 的中文原因（契约 §1.3）：文本已够用 / 8 秒限流；
+        # OCR 源关闭、引擎关闭、同帧配对失败、识别失败都保持空串。
+        ocr_skip = ""
         if sources.get("ocr") and config.get("ocr_engine") != "off":
-            if aligned and self._should_ocr(process, uia_text, uia_snapshot):
-                ocr_result = self._recognize(image, config, uia_snapshot)
+            if aligned:
+                if self._should_ocr(process, uia_text, uia_snapshot, config):
+                    ocr_result, ocr_limited = self._recognize(
+                        image, config, uia_snapshot
+                    )
+                    if ocr_limited:
+                        ocr_skip = _ocr_rate_limit_skip_reason()
+                else:
+                    ocr_skip = self._ocr_skip_reason(uia_text, config)
         text, text_source = self._merge_text(uia_text, ocr_result)
         text_hash = _text_hash(text)
         last_frame = self._store.last_frame()
@@ -897,6 +984,7 @@ class PreviewService:
             "uia": self._uia_frame_info(uia_snapshot, aligned),
             "elements_preview": self._elements_preview(uia_snapshot),
             "ocr": self._ocr_frame_info(ocr_result),
+            "ocr_skip": ocr_skip,
         }
         frame_id = self._store.add_frame(frame, jpeg=full_jpeg)
         frame["id"] = frame_id
@@ -1007,26 +1095,115 @@ class PreviewService:
         self._last_uia = self._uia_frame_info(snapshot, aligned)
         return snapshot
 
-    def _should_ocr(self, process: str, uia_text: str, snapshot: Any) -> bool:
-        """判断是否需要用 OCR 兜底（文本优先，薄文本 / 终端 / 无树才 OCR）。"""
-        name = os.path.basename(str(process or "")).strip().lower()
-        if name in TERMINAL_PROCESSES:
+    def _should_ocr(
+        self,
+        process: str,
+        uia_text: str,
+        snapshot: Any,
+        config: dict[str, Any] | None = None,
+    ) -> bool:
+        """判断是否需要用 OCR 兜底（契约 §1.2 的七步顺序）。
+
+        1. ``ocr_trigger_mode == "always"`` → 跑 OCR；
+        2. 进程名（basename、小写）在内置终端名单或 ``ocr_force_processes`` 里 → 跑；
+        3. 树文本为空 → 跑；4. 读不到树（``snapshot is None``）→ 跑；
+        5. ``ocr_min_chars > 0`` 且字符数低于门槛 → 跑；
+        6. ``ocr_min_lines > 0`` 且非空行数低于门槛 → 跑；7. 否则跳过。
+
+        Args:
+            process: 前台进程名（可能是完整路径）。
+            uia_text: 可访问性树文本（未压平的原始文本）。
+            snapshot: UIA 快照；``None`` 表示这次读不到树。
+            config: 配置快照；缺省读当前配置（测试可直接传）。
+        """
+        cfg = config if isinstance(config, dict) else self.config
+        if self._ocr_trigger_mode(cfg) == "always":
+            return True
+        name = _process_name(process)
+        if name in TERMINAL_PROCESSES or name in self._force_ocr_processes(cfg):
             return True
         if not uia_text:
             return True
-        if len(uia_text) < MIN_UIA_CHARS:
+        if snapshot is None:
             return True
-        return snapshot is None
+        min_chars = self._ocr_min_chars(cfg)
+        if min_chars > 0 and len(uia_text) < min_chars:
+            return True
+        min_lines = self._ocr_min_lines(cfg)
+        if min_lines > 0 and self._ocr_line_count(uia_text) < min_lines:
+            return True
+        return False
 
-    def _recognize(self, image: Any, config: dict[str, Any], snapshot: Any) -> Any:
-        """对焦点窗口区域做 OCR；带像素指纹缓存与最小间隔限流。"""
+    @staticmethod
+    def _ocr_trigger_mode(config: dict[str, Any]) -> str:
+        """配置里的 OCR 触发策略（非法值按 auto 处理）。"""
+        mode = str(config.get("ocr_trigger_mode") or "").strip().lower()
+        return mode if mode in OCR_TRIGGER_MODES else DEFAULT_PREVIEW_CONFIG["ocr_trigger_mode"]
+
+    @staticmethod
+    def _ocr_min_chars(config: dict[str, Any]) -> int:
+        """配置里的字符数门槛（夹紧 0..4000，非法值回退默认）。"""
+        return _clamp_int(
+            config.get("ocr_min_chars"),
+            OCR_MIN_CHARS_MIN,
+            OCR_MIN_CHARS_MAX,
+            DEFAULT_PREVIEW_CONFIG["ocr_min_chars"],
+        )
+
+    @staticmethod
+    def _ocr_min_lines(config: dict[str, Any]) -> int:
+        """配置里的非空行数门槛（夹紧 0..400，非法值回退默认）。"""
+        return _clamp_int(
+            config.get("ocr_min_lines"),
+            OCR_MIN_LINES_MIN,
+            OCR_MIN_LINES_MAX,
+            DEFAULT_PREVIEW_CONFIG["ocr_min_lines"],
+        )
+
+    @staticmethod
+    def _force_ocr_processes(config: dict[str, Any]) -> set[str]:
+        """配置里的强制 OCR 进程名集合（basename、小写）。"""
+        raw = config.get("ocr_force_processes")
+        if not isinstance(raw, (list, tuple)):
+            return set()
+        return {
+            _process_name(item) for item in raw if str(item or "").strip()
+        }
+
+    @staticmethod
+    def _ocr_line_count(uia_text: str) -> int:
+        """压平后的非空行数（``normalize_text`` 后按 ``\\n`` 切分并过滤空行）。"""
+        normalized = normalize_text(uia_text or "")
+        if not normalized:
+            return 0
+        return len([line for line in normalized.split("\n") if line.strip()])
+
+    def _ocr_skip_reason(self, uia_text: str, config: dict[str, Any]) -> str:
+        """文本足够而跳过 OCR 的中文原因（契约 §1.3）。"""
+        chars = len(uia_text)
+        min_chars = self._ocr_min_chars(config)
+        min_lines = self._ocr_min_lines(config)
+        if min_lines > 0:
+            lines = self._ocr_line_count(uia_text)
+            return (
+                f"文本已够用：{chars} 字 / {lines} 行"
+                f"（门槛 {min_chars} 字 / {min_lines} 行）"
+            )
+        return f"文本已够用：{chars} 字（门槛 {min_chars} 字）"
+
+    def _recognize(self, image: Any, config: dict[str, Any], snapshot: Any) -> tuple[Any, bool]:
+        """对焦点窗口区域做 OCR；带像素指纹缓存与最小间隔限流。
+
+        Returns:
+            ``(识别结果或 None, 是否因 8 秒限流跳过)``；缓存复用不算限流。
+        """
         target = self._ocr_target(image, snapshot)
         key = self._image_key(target)
         if key and key == self._ocr_cache_key and self._ocr_cache_result is not None:
-            return self._ocr_cache_result
+            return self._ocr_cache_result, False
         now = time.monotonic()
         if self._last_ocr_at and (now - self._last_ocr_at) < OCR_MIN_INTERVAL_SECONDS:
-            return None
+            return None, True
         self._last_ocr_at = now
         try:
             result = self._ocr.recognize(
@@ -1037,16 +1214,16 @@ class PreviewService:
         except Exception as e:  # noqa: BLE001 - OCR 失败不影响帧保存
             logger.warning("本地 OCR 调用异常: %s", e)
             self._last_ocr_error = f"OCR 调用异常: {e}"
-            return None
+            return None, False
         if result is None:
-            return None
+            return None, False
         if getattr(result, "error", ""):
             self._last_ocr_error = str(result.error)
-            return None
+            return None, False
         self._last_ocr_error = ""
         self._ocr_cache_key = key
         self._ocr_cache_result = result
-        return result
+        return result, False
 
     def _ocr_target(self, image: Any, snapshot: Any) -> Any:
         """把 OCR 输入裁剪到焦点窗口区域（拿不到合理矩形时用全屏图）。"""
@@ -1157,6 +1334,18 @@ class PreviewService:
             "detail": str(getattr(result, "error", "") or ""),
         }
 
+    @classmethod
+    def _ocr_trigger_status(cls, config: dict[str, Any]) -> dict[str, Any]:
+        """OCR 触发配置（``preview.status.ocr.trigger``，契约 §1.4）。"""
+        return {
+            "mode": cls._ocr_trigger_mode(config),
+            "min_chars": cls._ocr_min_chars(config),
+            "min_lines": cls._ocr_min_lines(config),
+            "force_processes": _normalize_force_processes(
+                config.get("ocr_force_processes")
+            ),
+        }
+
     def _note_screen_failure(self, message: str) -> None:
         """记录截屏失败原因；同一原因只告警一次，避免日志刷屏。"""
         if message != self._last_screen_error:
@@ -1237,6 +1426,7 @@ class PreviewService:
                 "available": bool(ocr_status.get("available")),
                 "detail": str(ocr_status.get("detail") or ""),
                 "engines": list(ocr_status.get("engines") or []),
+                "trigger": self._ocr_trigger_status(config),
             },
             "uia": {
                 "selected": str(getattr(self._uia, "engine", "") or "") if uia_available else "",

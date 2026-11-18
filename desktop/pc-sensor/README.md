@@ -124,8 +124,9 @@ python pc_sensor_app.py --stdio --data-dir /tmp/pc-sensor-data
 | `manual` | 手动 / 接口 | 硬 |
 
 - **文本优先**：先读 UI Automation 可访问性树（应用名 / 窗口标题 / URL / 元素树）；
-  树文本少于 40 字符、终端类应用（Windows Terminal、cmd、PowerShell、WezTerm 等）或
-  读不到树时才回退 OCR。`text_source` 标记 `uia` / `ocr` / `hybrid` / `none`。
+  树文本为空 / 少于 `ocr_min_chars` 字符 / 少于 `ocr_min_lines` 个非空行、终端类应用
+  （Windows Terminal、cmd、PowerShell、WezTerm 等）或读不到树时才回退 OCR；
+  触发条件可配置（见「OCR 触发条件」）。`text_source` 标记 `uia` / `ocr` / `hybrid` / `none`。
 - **同帧配对**：采集前后各取一次焦点窗口，不一致就丢弃文本并在帧上标 `aligned=false`。
 - **内容去重**：软触发的文本 hash 与上一帧相同则不写新帧，事件挂到上一帧（`deduped_hits` 累加）；
   硬检查点不去重，保证时间线有检查点。
@@ -154,16 +155,17 @@ id, ts, trigger, trigger_detail, process, title,
 text_source, text_chars,
 ocr_engine, ocr_chars, ocr_ms,
 elements, aligned, deduped_hits,
-text_head
+text_head, ocr_skip
 ```
 
 `text_head` 是该帧融合文本的前 120 字（换行与连续空白压成单空格），用于列表行摘要；
-没有文本时为空串。`elements` 来自 `uia.elements`（UIA 树真实节点数）。
+没有文本时为空串。`elements` 来自 `uia.elements`（UIA 树真实节点数）。`ocr_skip` 是本帧
+未跑 OCR 的中文原因（空串 = 跑过 OCR 或与触发判断无关），文案见「OCR 触发条件」。
 
 **`preview.frame`**：`{"id": "<帧 id>"}`（必填非空）→ 该帧完整记录：`id / ts / thumb /
 width / height / change_ratio / process / title / trigger / trigger_detail / text_source /
 text / text_chars / text_hash / aligned / deduped_hits / uia{...} / elements_preview[] /
-ocr{engine,ms,lang,chars,truncated,text,detail}`；帧不存在或已被淘汰返回
+ocr{engine,ms,lang,chars,truncated,text,detail} / ocr_skip`；帧不存在或已被淘汰返回
 `error.code=invalid_params`、`message="预览帧不存在或已被淘汰"`。单帧元素表最多 120 条
 （`elements_preview`），即使每个字段都顶到 UIA 的 2048 字符上限，单帧 JSON 约 2.1 MiB，
 仍远低于 16 MiB 的单行协议上限（典型单帧约 10 KiB）。
@@ -183,7 +185,8 @@ ocr{engine,ms,lang,chars,truncated,text,detail}`；帧不存在或已被淘汰�
 （`LineWriter` 线程安全写；写失败只记日志、不影响采集）；内容去重命中（只是把触发挂到
 上一帧）**不推送**。
 
-`preview.status` 另带 `max_frames`（int，1–60），供界面「保留帧数」控件回显。
+`preview.status` 另带 `max_frames`（int，1–60），供界面「保留帧数」控件回显；
+`ocr.trigger` 透出当前触发配置：`{"mode", "min_chars", "min_lines", "force_processes"}`（snake_case）。
 
 ### OCR 引擎
 
@@ -199,6 +202,29 @@ ocr{engine,ms,lang,chars,truncated,text,detail}`；帧不存在或已被淘汰�
 OCR 输入优先用「焦点窗口区域 + 原生分辨率」的图（拿不到合理窗口矩形才用全屏），
 `ocr_scale` 可再放大（0 = 引擎默认：tesseract 2.0、其它 1.0）。
 
+### OCR 触发条件
+
+触发判断按以下固定顺序执行（第 1 条是模式短路，第 2–6 条命中任一条就跑 OCR，都不命中才跳过）：
+
+1. `ocr_trigger_mode=always`：每帧都跑（仍受引擎可用性与 8 秒限流约束）；
+2. 进程名（basename、不区分大小写）在内置终端名单或 `ocr_force_processes` 里；
+3. 可访问性树文本为空；
+4. 读不到树（`snapshot is None`）；
+5. `ocr_min_chars > 0` 且树文本字符数低于门槛（默认 40；0 表示不按字符数判断）；
+6. `ocr_min_lines > 0` 且树文本非空行数低于门槛（默认 0 表示不启用）；
+7. 都不命中 → 跳过 OCR。
+
+行数 = 树文本规范化后按换行切分、过滤空行后的行数（UIA 文本每个节点一行，`\n` 连接）。
+跳过时帧记录写 `ocr_skip`：
+
+- 文本足够：`文本已够用：{chars} 字 / {lines} 行（门槛 {minChars} 字 / {minLines} 行）`；
+  `min_lines=0` 时省略行数部分与行数门槛，形如 `文本已够用：{chars} 字（门槛 {minChars} 字）`；
+- 8 秒限流：`OCR 限流：距上次识别不足 8 秒，本帧跳过`；
+- 其它情况（OCR 源关闭、引擎关闭、同帧配对失败、跑了但没识别到字）为空串。
+
+`preview.config.set` 的 patch 接受 `ocr_trigger_mode` / `ocr_min_chars` / `ocr_min_lines` /
+`ocr_force_processes`（snake_case），非法值回退默认。
+
 ### `preview_config.json`
 
 | 字段 | 默认 | 说明 |
@@ -213,6 +239,10 @@ OCR 输入优先用「焦点窗口区域 + 原生分辨率」的图（拿不到�
 | ocr_engine | `auto` | `auto` / `winsdk` / `tesseract` / `rapidocr` / `off` |
 | ocr_lang | `""` | 空串=引擎默认；如 `chi_sim+eng`、`zh-Hans` |
 | ocr_scale | `0` | OCR 前放大倍率，0=引擎默认，0–3 |
+| ocr_trigger_mode | `auto` | `auto` 按条件判断 / `always` 每帧都跑 OCR |
+| ocr_min_chars | `40` | 树文本字符数低于该值跑 OCR，0–4000；0 表示不按字符数判断 |
+| ocr_min_lines | `0` | 树文本非空行数低于该值跑 OCR，0–400；0 表示不启用 |
+| ocr_force_processes | `[]` | 额外强制 OCR 的进程名（`chrome.exe` 这种 basename），最多 20 项，去空白、小写、去重 |
 | sources | screen/ocr/uia/apps/activity=true，clipboard=false | 各源开关 |
 | privacy.skip_processes | `[]` | 命中的进程整帧跳过（如密码管理器），最多 50 个 |
 

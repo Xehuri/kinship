@@ -22,7 +22,7 @@ from test_pc_preview_fakes import (
     solid_image,
 )
 
-# preview.history 摘要的字段集合与顺序（契约 §1.1 + text_head）
+# preview.history 摘要的字段集合与顺序（契约 §1.1 + text_head / ocr_skip）
 SUMMARY_FIELDS = [
     "id",
     "ts",
@@ -39,6 +39,7 @@ SUMMARY_FIELDS = [
     "aligned",
     "deduped_hits",
     "text_head",
+    "ocr_skip",
 ]
 
 # 完整帧（preview.frame）应有的字段集合（与 store.frames() 单条一致）
@@ -52,6 +53,7 @@ FULL_FRAME_FIELDS = {
     "process",
     "title",
     "ocr",
+    "ocr_skip",
     "trigger",
     "trigger_detail",
     "text_source",
