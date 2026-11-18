@@ -33,11 +33,9 @@ import NetworkLayersEditor from '../components/NetworkLayersEditor.vue'
 import ResetConfirmDialog from '../components/ResetConfirmDialog.vue'
 import SensorConfigFields from '../components/SensorConfigFields.vue'
 import SensorHealthStrip from '../components/SensorHealthStrip.vue'
-import SensorStatusCard from '../components/SensorStatusCard.vue'
 import ToggleSwitch from '../components/ToggleSwitch.vue'
 import { chromiumVersion, hostOf, platformLabel } from '../lib/format'
 import { buildSensorHealth, type LoginTestView } from '../lib/sensor-health'
-import { sensorStateMeta } from '../lib/sensor-status'
 import {
   buildSensorPatch,
   createEmptySensorConfigView,
@@ -211,10 +209,14 @@ const activeConnectionTone = computed(() => {
   if (activeStatus.value?.state === 'unhealthy') return 'danger'
   return 'neutral'
 })
-const statusMeta = computed(() => sensorStateMeta(status.value?.state))
 const sensorHealth = computed(() =>
   buildSensorHealth(status.value, sensorStatusError.value, sensorStatusLoading.value),
 )
+// rail 底部状态与健康条共用 buildSensorHealth 的判定，保证同一时刻措辞一致。
+const statusMeta = computed(() => ({
+  tone: sensorHealth.value.tone,
+  label: sensorHealth.value.title,
+}))
 const appVersion = computed(() => bootstrap.value?.appVersion ?? '未知')
 const electronVersion = computed(() => bootstrap.value?.electronVersion ?? '未知')
 const platform = computed(() => platformLabel(bootstrap.value?.platform ?? ''))
@@ -473,7 +475,7 @@ async function backToMain(): Promise<void> {
     </aside>
 
     <div class="settings-main">
-      <header class="settings-head">
+      <header class="settings-head" :class="{ 'settings-head--wide': activeSection === 'preview' }">
         <div class="settings-head__inner">
           <div class="settings-head__title">
             <p class="eyebrow">KINSHIP DESKTOP</p>
@@ -509,17 +511,7 @@ async function backToMain(): Promise<void> {
       </header>
 
       <div class="settings-scroll" @scroll.passive="onSettingsScroll">
-        <div class="settings-content">
-          <SensorHealthStrip
-            :health="sensorHealth"
-            :login-busy="loginTestBusy"
-            :restart-busy="restartBusy"
-            @show-details="jumpTo('sensor')"
-            @test-login="testSensorLogin"
-            @open-logs="openLogViewer"
-            @restart="restartSensor"
-          />
-
+        <div class="settings-content" :class="{ 'settings-content--wide': activeSection === 'preview' }">
           <div v-if="bootstrapError" class="notice notice--warning" role="alert">
             <TriangleAlert :size="15" :stroke-width="2" />
             <div>
@@ -600,19 +592,20 @@ async function backToMain(): Promise<void> {
             </div>
 
             <div class="settings-panel">
-              <SensorStatusCard
+              <SensorHealthStrip
+                :health="sensorHealth"
                 :status="status"
                 :status-error="sensorStatusError"
                 :server-url="activeAddress"
-                :login-busy="loginTestBusy"
                 :login-result="loginTestResult"
+                :login-busy="loginTestBusy"
                 :restart-busy="restartBusy"
                 :logs-busy="logsBusy"
                 @test-login="testSensorLogin"
-                @open-preview="jumpTo('preview')"
                 @restart="restartSensor"
                 @open-logs="openLogViewer"
                 @open-log-folder="openLogsFolder"
+                @open-preview="jumpTo('preview')"
               />
 
               <div
@@ -929,10 +922,13 @@ async function backToMain(): Promise<void> {
 
 .rail__status-text strong {
   display: block;
+  overflow: hidden;
   margin-top: 1px;
   color: var(--ink);
   font-size: var(--text-sm);
   font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .settings-main {
@@ -959,6 +955,10 @@ async function backToMain(): Promise<void> {
   padding: var(--space-4) var(--space-6) var(--space-8);
 }
 
+.settings-content--wide {
+  width: min(1180px, 100%);
+}
+
 .settings-head {
   flex: none;
   width: 100%;
@@ -974,6 +974,11 @@ async function backToMain(): Promise<void> {
   width: min(var(--content-max), 100%);
   margin: 0 auto;
   padding: var(--space-6) var(--space-6) var(--space-3);
+}
+
+/* 预览分区内容区加宽时，标题栏同步加宽，避免左边缘错位。 */
+.settings-head--wide .settings-head__inner {
+  width: min(1180px, 100%);
 }
 
 .settings-head h1 {

@@ -29,10 +29,10 @@ const idleError = computed(() => {
   <div class="sensor-form">
     <div class="switch-row switch-row--lead">
       <div class="switch-row__text">
-        <strong>启用 PC 采集端</strong>
+        <strong>上报到服务器</strong>
         <small>采集前台窗口、空闲与锁屏状态，并上报到服务器。</small>
       </div>
-      <ToggleSwitch v-model="form.enabled" label="启用 PC 采集端" />
+      <ToggleSwitch v-model="form.enabled" label="上报到服务器" />
     </div>
 
     <div class="form-grid">

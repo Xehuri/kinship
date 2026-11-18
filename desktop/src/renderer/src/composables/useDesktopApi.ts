@@ -13,12 +13,17 @@ import type {
   NetworkStateView,
   PreviewActivity,
   PreviewApps,
+  PreviewCaptureResult,
   PreviewClipboard,
   PreviewConfigPatch,
+  PreviewFrame,
   PreviewFrameImage,
   PreviewFrames,
+  PreviewFrameSummary,
+  PreviewHistory,
   PreviewStatus,
   PreviewUiaSnapshot,
+  PreviewWindows,
   SensorConfigPatch,
   SensorConfigView,
   SensorLoginTestResult,
@@ -42,6 +47,11 @@ type OptionalDesktopApi =
   | 'startLogStream'
   | 'stopLogStream'
   | 'onLogEvent'
+  | 'getPreviewHistory'
+  | 'getPreviewFrame'
+  | 'capturePreviewNow'
+  | 'listPreviewWindows'
+  | 'onPreviewEvent'
 
 export type DesktopBridge = Omit<DesktopApi, OptionalDesktopApi> & {
   readonly available: boolean
@@ -61,6 +71,11 @@ export type DesktopBridge = Omit<DesktopApi, OptionalDesktopApi> & {
   }): Promise<IpcResult<void>>
   stopLogStream(): Promise<IpcResult<void>>
   onLogEvent(callback: (event: LogStreamEvent) => void): () => void
+  getPreviewHistory(limit?: number): Promise<IpcResult<PreviewHistory>>
+  getPreviewFrame(id: string): Promise<IpcResult<PreviewFrame>>
+  capturePreviewNow(): Promise<IpcResult<PreviewCaptureResult>>
+  listPreviewWindows(limit?: number): Promise<IpcResult<PreviewWindows>>
+  onPreviewEvent(callback: (payload: PreviewFrameSummary) => void): () => void
 }
 
 function unavailable<T>(): IpcResult<T> {
@@ -151,6 +166,14 @@ export function useDesktopApi(): DesktopBridge {
       invoke(api?.savePreviewConfig?.bind(api, patch)),
     getPreviewFrames: (limit?: number): Promise<IpcResult<PreviewFrames>> =>
       invoke(api?.getPreviewFrames?.bind(api, limit)),
+    getPreviewHistory: (limit?: number): Promise<IpcResult<PreviewHistory>> =>
+      invoke(api?.getPreviewHistory?.bind(api, limit)),
+    getPreviewFrame: (id: string): Promise<IpcResult<PreviewFrame>> =>
+      invoke(api?.getPreviewFrame?.bind(api, id)),
+    capturePreviewNow: (): Promise<IpcResult<PreviewCaptureResult>> =>
+      invoke(api?.capturePreviewNow?.bind(api)),
+    listPreviewWindows: (limit?: number): Promise<IpcResult<PreviewWindows>> =>
+      invoke(api?.listPreviewWindows?.bind(api, limit)),
     getPreviewFrameImage: (id: string): Promise<IpcResult<PreviewFrameImage>> =>
       invoke(api?.getPreviewFrameImage?.bind(api, id)),
     getPreviewApps: (limit?: number): Promise<IpcResult<PreviewApps>> =>
@@ -159,8 +182,11 @@ export function useDesktopApi(): DesktopBridge {
       invoke(api?.getPreviewClipboard?.bind(api, limit)),
     getPreviewActivity: (minutes?: number): Promise<IpcResult<PreviewActivity>> =>
       invoke(api?.getPreviewActivity?.bind(api, minutes)),
-    testPreviewUia: (): Promise<IpcResult<PreviewUiaSnapshot>> =>
-      invoke(api?.testPreviewUia?.bind(api)),
+    testPreviewUia: (options?: {
+      readonly hwnd?: number
+      readonly maxElements?: number
+    }): Promise<IpcResult<PreviewUiaSnapshot>> =>
+      invoke(api?.testPreviewUia?.bind(api, options)),
     openLogs: (): Promise<IpcResult<void>> => invoke(api?.openLogs?.bind(api)),
     readLogs: (lines?: number): Promise<IpcResult<LogsReadResult>> =>
       invoke(api?.readLogs?.bind(api, lines)),
@@ -180,6 +206,14 @@ export function useDesktopApi(): DesktopBridge {
     openAppSettings: (): Promise<IpcResult<void>> => invoke(api?.openAppSettings?.bind(api)),
     showMain: (): Promise<IpcResult<void>> => invoke(api?.showMain?.bind(api)),
     quit: (): Promise<IpcResult<void>> => invoke(api?.quit?.bind(api)),
+    onPreviewEvent(callback: (payload: PreviewFrameSummary) => void): () => void {
+      if (!api || typeof api.onPreviewEvent !== 'function') return () => undefined
+      try {
+        return api.onPreviewEvent(callback)
+      } catch {
+        return () => undefined
+      }
+    },
     onStatusChanged(callback: (status: SensorStatus) => void): () => void {
       if (!api || typeof api.onStatusChanged !== 'function') return () => undefined
       try {

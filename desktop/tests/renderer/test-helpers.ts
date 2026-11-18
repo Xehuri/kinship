@@ -8,11 +8,16 @@ import type {
   NetworkStateView,
   PreviewActivity,
   PreviewApps,
+  PreviewCaptureResult,
   PreviewClipboard,
   PreviewFrame,
+  PreviewFrameSummary,
   PreviewFrames,
+  PreviewHistory,
   PreviewStatus,
   PreviewUiaSnapshot,
+  PreviewWindowEntry,
+  PreviewWindows,
   SensorConfigView,
   SensorStatus,
   ServerTestResult,
@@ -123,6 +128,10 @@ export function makePreviewStatus(overrides: Partial<PreviewStatus> = {}): Previ
       clipboardItems: 0,
       appEvents: 24,
       activityMinutes: 5,
+      frameTotal: 9,
+      uiaTexts: 2,
+      dedupedFrames: 0,
+      skippedPrivacy: 1,
     },
     ocr: {
       selected: 'auto',
@@ -211,6 +220,55 @@ export function makePreviewFrames(
   overrides: Partial<PreviewFrames> = {},
 ): PreviewFrames {
   return { frames: [...frames], total: frames.length, ...overrides }
+}
+
+export function makePreviewFrameSummary(
+  overrides: Partial<PreviewFrameSummary> = {},
+): PreviewFrameSummary {
+  return {
+    id: 'f3',
+    ts: '2026-11-18T12:30:00+08:00',
+    trigger: 'visual_change',
+    triggerDetail: 'chrome.exe → Code.exe',
+    process: 'chrome.exe',
+    title: '页面标题',
+    textSource: 'uia',
+    textChars: 17,
+    ocrEngine: 'winsdk',
+    ocrChars: 321,
+    ocrMs: 120,
+    elements: 128,
+    aligned: true,
+    dedupedHits: 0,
+    textHead: '可访问性树里的结构化文本：页面标题',
+    ...overrides,
+  }
+}
+
+export function makePreviewHistory(
+  frames: readonly PreviewFrameSummary[] = [makePreviewFrameSummary()],
+  overrides: Partial<PreviewHistory> = {},
+): PreviewHistory {
+  return { total: frames.length, capacity: 20, frames: [...frames], ...overrides }
+}
+
+export function makePreviewWindowEntry(
+  overrides: Partial<PreviewWindowEntry> = {},
+): PreviewWindowEntry {
+  return { hwnd: 132456, title: '记事本', process: 'notepad.exe', pid: 4242, ...overrides }
+}
+
+export function makePreviewWindows(
+  windows: readonly PreviewWindowEntry[] = [makePreviewWindowEntry()],
+  overrides: Partial<PreviewWindows> = {},
+): PreviewWindows {
+  return { available: true, detail: '', windows: [...windows], ...overrides }
+}
+
+export function makePreviewCaptureResult(
+  overrides: Partial<PreviewCaptureResult> = {},
+): PreviewCaptureResult {
+  return { ok: true, id: 'f9', reason: '', ...overrides }
 }
 
 export function makePreviewUiaSnapshot(

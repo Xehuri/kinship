@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import type { VueWrapper } from '@vue/test-utils'
@@ -197,9 +199,18 @@ async function mountSettings(api: SettingsApiMock): Promise<VueWrapper> {
   const router = createTestRouter()
   await router.push('/settings')
   await router.isReady()
-  const wrapper = mount(SettingsView, { global: { plugins: [router] } })
+  // 数据预览面板有独立测试（data-preview.test.ts），这里只验证设置页外壳，故打桩隔离。
+  const wrapper = mount(SettingsView, {
+    global: { plugins: [router], stubs: { DataPreviewPanel: true } },
+  })
   await flushPromises()
   return wrapper
+}
+
+/** 健康条默认收起，断言展开区内容前先点开「详情」。 */
+async function openHealthDetails(wrapper: VueWrapper): Promise<void> {
+  await wrapper.find('[data-test="health-details"]').trigger('click')
+  await flushPromises()
 }
 
 afterEach(() => {
@@ -213,16 +224,20 @@ describe('SettingsView', () => {
     const wrapper = await mountSettings(api)
 
     expect(wrapper.text()).toContain('桌面设置')
-    expect(wrapper.text()).toContain('运行中')
-    expect(wrapper.text()).toContain('已登录')
-    expect(wrapper.text()).toContain('待上传队列')
-    expect(wrapper.text()).toContain('3 条')
+    expect(wrapper.find('[data-test="health-strip"]').text()).toContain('已连接服务器')
+    expect(wrapper.find('.rail__status').text()).toContain('已连接服务器')
     expect(wrapper.text()).toContain('1.0.0')
     expect(wrapper.text()).toContain('Electron')
     expect(wrapper.find('[data-test="network-editor"]').exists()).toBe(true)
     expect(wrapper.find('[data-test="active-connection"]').text()).toContain('server.example:8768')
     expect(wrapper.text()).not.toContain('配置接口将在后续版本开放')
     expect(wrapper.find('[data-test="nav-server"]').exists()).toBe(false)
+
+    await wrapper.find('[data-test="health-details"]').trigger('click')
+    const details = wrapper.find('[data-test="health-details-panel"]')
+    expect(details.text()).toContain('已登录')
+    expect(details.text()).toContain('待上传队列')
+    expect(details.text()).toContain('3 条')
   })
 
   it('saves edited network layers from the editor', async () => {
@@ -346,7 +361,8 @@ describe('SettingsView', () => {
     })
     const wrapper = await mountSettings(api)
 
-    await wrapper.find('[data-test="open-logs-settings"]').trigger('click')
+    await openHealthDetails(wrapper)
+    await wrapper.find('[data-test="health-open-logs"]').trigger('click')
     await flushPromises()
 
     expect(api.startLogStream).toHaveBeenCalledWith({ lines: 300 })
@@ -395,7 +411,8 @@ describe('SettingsView', () => {
     })
     const wrapper = await mountSettings(api)
 
-    await wrapper.find('[data-test="open-logs-settings"]').trigger('click')
+    await openHealthDetails(wrapper)
+    await wrapper.find('[data-test="health-open-logs"]').trigger('click')
     await flushPromises()
 
     expect(api.readLogs).toHaveBeenCalledWith(300)
@@ -464,26 +481,24 @@ describe('SettingsView', () => {
     const section = wrapper.find('#section-preview')
     expect(section.exists()).toBe(true)
     expect(section.text()).toContain('数据预览')
-    expect(section.text()).toContain('仅本机')
     expect(section.text()).toContain('不上传服务器')
-    expect(section.find('[data-test="preview-privacy"]').text()).toContain('不上传')
   })
 
-  it('jumps to the data preview section from the sensor status card', async () => {
+  it('jumps to the data preview section from the sensor health strip', async () => {
     const api = makeSettingsApi()
     const wrapper = await mountSettings(api)
 
-    await wrapper.find('[data-test="open-preview"]').trigger('click')
+    await openHealthDetails(wrapper)
+    await wrapper.find('[data-test="health-open-preview"]').trigger('click')
     await flushPromises()
 
     expect(wrapper.find('[data-test="nav-preview"]').classes()).toContain('is-active')
-    expect(wrapper.find('[data-test="data-preview-panel"]').exists()).toBe(true)
-    expect(api.getPreviewStatus).toHaveBeenCalled()
+    expect(wrapper.find('#section-preview').exists()).toBe(true)
 
     wrapper.unmount()
   })
 
-  it('surfaces an auth failure in the persistent health strip and status card', async () => {
+  it('surfaces an auth failure in the health strip details', async () => {
     const api = makeSettingsApi()
     api.getSensorStatus.mockResolvedValue({
       ok: true,
@@ -503,7 +518,8 @@ describe('SettingsView', () => {
     expect(strip.text()).toContain('登录失败')
     expect(strip.text()).toContain('用户名或密码错误')
 
-    const alert = wrapper.find('[data-test="sensor-auth-alert"]')
+    await openHealthDetails(wrapper)
+    const alert = wrapper.find('[data-test="health-auth-alert"]')
     expect(alert.exists()).toBe(true)
     expect(alert.text()).toContain('用户名或密码错误')
   })
@@ -513,7 +529,7 @@ describe('SettingsView', () => {
     const wrapper = await mountSettings(api)
     expect(api.getSensorStatus).toHaveBeenCalledTimes(1)
 
-    await wrapper.find('[data-test="test-login"]').trigger('click')
+    await wrapper.find('[data-test="health-test-login"]').trigger('click')
     await flushPromises()
 
     expect(api.testSensorLogin).toHaveBeenCalledTimes(1)
@@ -530,7 +546,7 @@ describe('SettingsView', () => {
     delete withoutLoginTest.testSensorLogin
     const wrapper = await mountSettings(withoutLoginTest as SettingsApiMock)
 
-    await wrapper.find('[data-test="test-login"]').trigger('click')
+    await wrapper.find('[data-test="health-test-login"]').trigger('click')
     await flushPromises()
 
     const result = wrapper.find('[data-test="login-test-result"]')
@@ -616,5 +632,152 @@ describe('SettingsView', () => {
     expect(error.exists()).toBe(true)
     expect(error.text()).toContain('重置失败：配置文件被占用')
     expect(wrapper.find('[data-test="reset-dialog"]').exists()).toBe(true)
+  })
+})
+
+describe('SettingsView 设置页外壳（去 sticky、单处动作、展开详情、宽版预览）', () => {
+  // vitest 从 desktop/ 目录运行，直接用包根定位组件源码。
+  const STRIP_SOURCE = resolve(
+    process.cwd(),
+    'src/renderer/src/components/SensorHealthStrip.vue',
+  )
+
+  it('健康条是普通块，不再使用 sticky 常驻', async () => {
+    const api = makeSettingsApi()
+    const wrapper = await mountSettings(api)
+
+    const source = readFileSync(STRIP_SOURCE, 'utf8')
+    expect(source).not.toMatch(/sticky/i)
+    expect(source).not.toMatch(/position:\s*fixed/i)
+
+    const strip = wrapper.find('[data-test="health-strip"]')
+    expect(strip.exists()).toBe(true)
+    expect(strip.attributes('data-expanded')).toBe('false')
+    expect(strip.find('[data-test="health-details-panel"]').exists()).toBe(false)
+  })
+
+  it('健康条只出现在 PC 采集端分区，不再挂在内容区顶端', async () => {
+    const api = makeSettingsApi()
+    const wrapper = await mountSettings(api)
+
+    expect(wrapper.findAll('[data-test="health-strip"]')).toHaveLength(1)
+    expect(wrapper.find('#section-sensor [data-test="health-strip"]').exists()).toBe(true)
+    expect(wrapper.find('#section-preview [data-test="health-strip"]').exists()).toBe(false)
+    expect(wrapper.find('#section-network [data-test="health-strip"]').exists()).toBe(false)
+    expect(wrapper.find('.settings-content > [data-test="health-strip"]').exists()).toBe(false)
+  })
+
+  it('默认收起，点「详情」展开完整详情与 facts，再点收起', async () => {
+    const api = makeSettingsApi()
+    const wrapper = await mountSettings(api)
+
+    expect(wrapper.find('[data-test="health-details"]').attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find('[data-test="health-details"]').attributes('aria-controls')).toBe(
+      'health-details-panel',
+    )
+    expect(wrapper.find('[data-test="health-details-panel"]').exists()).toBe(false)
+
+    await openHealthDetails(wrapper)
+
+    expect(wrapper.find('[data-test="health-details"]').attributes('aria-expanded')).toBe('true')
+    const panel = wrapper.find('[data-test="health-details-panel"]')
+    expect(panel.exists()).toBe(true)
+    expect(panel.attributes('id')).toBe('health-details-panel')
+    expect(wrapper.find('[data-test="health-detail-text"]').exists()).toBe(true)
+    expect(panel.text()).toContain('服务器地址')
+    expect(panel.text()).toContain('server.example:8768')
+    expect(panel.text()).toContain('采集进程')
+    expect(panel.text()).toContain('最后上报')
+    expect(panel.text()).toContain('待上传队列')
+    expect(wrapper.find('[data-test="health-open-logs"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="health-open-log-folder"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="health-open-preview"]').exists()).toBe(true)
+
+    await openHealthDetails(wrapper)
+
+    expect(wrapper.find('[data-test="health-details"]').attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find('[data-test="health-details-panel"]').exists()).toBe(false)
+  })
+
+  it('同一页每种采集端动作只出现一次，旧状态卡动作已消失', async () => {
+    const api = makeSettingsApi()
+    const wrapper = await mountSettings(api)
+
+    // 收起时只留一个主行动按钮。
+    expect(wrapper.findAll('[data-test="health-test-login"]')).toHaveLength(1)
+
+    await openHealthDetails(wrapper)
+
+    expect(wrapper.findAll('[data-test="health-test-login"]')).toHaveLength(1)
+    expect(wrapper.findAll('[data-test="health-open-logs"]')).toHaveLength(1)
+    expect(wrapper.findAll('[data-test="health-open-log-folder"]')).toHaveLength(1)
+    expect(wrapper.findAll('[data-test="health-open-preview"]')).toHaveLength(1)
+
+    const removedTestIds = [
+      'sensor-status-card',
+      'test-login',
+      'restart-sensor',
+      'open-logs-settings',
+      'open-log-folder',
+      'open-preview',
+      'sensor-auth-alert',
+      'sensor-last-error',
+    ]
+    for (const id of removedTestIds) {
+      expect(wrapper.find(`[data-test="${id}"]`).exists()).toBe(false)
+    }
+  })
+
+  it('崩溃时收起区只给一个重启按钮，展开后显示最后错误', async () => {
+    const api = makeSettingsApi()
+    api.getSensorStatus.mockResolvedValue({
+      ok: true,
+      data: makeSensorStatus({ state: 'crashed', running: false, lastError: '进程意外退出' }),
+    })
+    const wrapper = await mountSettings(api)
+
+    expect(wrapper.findAll('[data-test="health-restart"]')).toHaveLength(1)
+    expect(wrapper.findAll('[data-test="health-test-login"]')).toHaveLength(0)
+
+    await openHealthDetails(wrapper)
+
+    expect(wrapper.findAll('[data-test="health-restart"]')).toHaveLength(1)
+    expect(wrapper.find('[data-test="health-last-error"]').text()).toContain('进程意外退出')
+  })
+
+  it('只有数据预览分区给内容区加宽版修饰类', async () => {
+    const api = makeSettingsApi()
+    const wrapper = await mountSettings(api)
+
+    expect(wrapper.find('.settings-content').classes()).not.toContain('settings-content--wide')
+
+    await wrapper.find('[data-test="nav-preview"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.settings-content').classes()).toContain('settings-content--wide')
+    expect(wrapper.find('.settings-head').classes()).toContain('settings-head--wide')
+
+    await wrapper.find('[data-test="nav-network"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.settings-content').classes()).not.toContain('settings-content--wide')
+    expect(wrapper.find('.settings-head').classes()).not.toContain('settings-head--wide')
+  })
+
+  it('rail 底部状态与健康条共用同一套措辞', async () => {
+    const api = makeSettingsApi()
+    const wrapper = await mountSettings(api)
+
+    const stripTitle = wrapper.find('[data-test="health-strip"] .health-strip__title').text()
+    const railLabel = wrapper.find('.rail__status strong').text()
+    expect(stripTitle).toBe('已连接服务器')
+    expect(railLabel).toBe(stripTitle)
+  })
+
+  it('健康条不再重复分区标题「PC 采集端」作为 eyebrow', async () => {
+    const api = makeSettingsApi()
+    const wrapper = await mountSettings(api)
+
+    const strip = wrapper.find('[data-test="health-strip"]')
+    expect(strip.text()).not.toContain('连接状态')
+    expect(strip.text()).not.toContain('PC 采集端')
   })
 })
