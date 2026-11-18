@@ -72,6 +72,9 @@ npm run dist:win
 - UIA 手动测试走 `axeuh:preview:uia-test`（RPC `preview.uia.test`，入参 `{ hwnd?, maxElements? }`）：引擎单次读树硬超时 1.5 秒（超时只丢这一次、worker 标 stale 下次重建），桌面 IPC 预算给到 20 秒，不能按普通预览请求的短超时直接判失败；返回 `ok=false` 是「引擎可用但读不到树」，界面要显示中文原因而不是报 IPC 错误。`hwnd=0` 表示读当前前台窗口——界面必须先给用户切窗口的时间（3 秒倒计时）或用 `preview.windows` 让用户选目标窗口，否则点按钮时前台就是 Kinship 自己。
 - 预览历史与实时：引擎用环形缓冲保存最近 `max_frames`（默认 20、上限 60）条完整帧；列表走 `preview.history`（轻量摘要，不含缩略图/全文）、详情走 `preview.frame`（按 id 取完整记录），**不要把含 base64 缩略图的 `preview.frames` 放进轮询**。新帧事件是 `{"event":"preview.frame","data":<摘要>}` → 主进程 `PREVIEW_EVENT` 通道（`axeuh:preview:event`，只 main→renderer），渲染层收到后插到列表头部；兜底轮询只拉摘要、间隔不少于 3 秒、分区不可见即停。`preview.capture`（trigger=`manual`）是「立即采集」入口，失败必须原样显示引擎的中文 `reason`。
 - OCR 引擎下拉的选项来自引擎 `preview.status` 的 `ocr.engines`（含每项可用性与原因），不要在前端硬编码引擎清单；保存只传 `ocrEngine`。
+- 数据预览分区是「一行工具条 + 标签栏 + 单面板」：标签固定为 采集历史 / 记录详情 / OCR 文本 / 应用时长 / 剪贴板 / 活跃度 / 采集设置，一次只渲染一个面板（`preview-panel-<key>`），**不要再把设置项内联展开在工具条下**，也不要把多个数据源纵向堆在一页。点历史行要切到「记录详情」；「采集设置」承载全部配置（模式/间隔/保留帧数/OCR 引擎/六个数据源开关）。
+- OCR 文本必须有独立可见入口（`preview-ocr-*`）：显示实际生效引擎、可用性、命中条数与条目列表，展开时用 `fetchFrameDetail` 取全文（不得改变当前选中帧）；无内容时必须给出一条具体原因（OCR 源关闭 / 引擎设为关闭 / 引擎不可用 / 最近帧都没识别到 / 无记录），不要只显示"暂无"。
+- 「查看日志」除了健康条展开区，数据预览工具条必须常驻一个入口（`preview-open-logs` → `SettingsView.openLogViewer()`），因为默认折叠的入口用户找不到。
 
 ## 验证
 
