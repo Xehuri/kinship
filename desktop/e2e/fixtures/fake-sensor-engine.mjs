@@ -51,6 +51,11 @@ let previewSources = {
   activity: true,
 }
 let previewMaxFrames = 20
+// OCR 触发条件（契约 §2）：preview.status.ocr.trigger 回显当前值，preview.config.set 合并。
+let previewOcrTriggerMode = 'auto'
+let previewOcrMinChars = 40
+let previewOcrMinLines = 0
+let previewOcrForceProcesses = []
 let buffer = ''
 
 function ensureStateDir() {
@@ -75,6 +80,10 @@ function writeState() {
           ocr_engine: previewOcrEngine,
           ocr_lang: previewOcrLang,
           ocr_scale: previewOcrScale,
+          ocr_trigger_mode: previewOcrTriggerMode,
+          ocr_min_chars: previewOcrMinChars,
+          ocr_min_lines: previewOcrMinLines,
+          ocr_force_processes: [...previewOcrForceProcesses],
           sources: previewSources,
         },
       }),
@@ -208,6 +217,13 @@ function previewStatus() {
         },
         { id: 'off', label: '关闭 OCR', available: true, detail: '', lang: '' },
       ],
+      // OCR 触发条件：与配置键同名（snake_case），patch 后立即回显新值。
+      trigger: {
+        mode: previewOcrTriggerMode,
+        min_chars: previewOcrMinChars,
+        min_lines: previewOcrMinLines,
+        force_processes: [...previewOcrForceProcesses],
+      },
     },
     uia: {
       selected: 'uiautomation',
@@ -287,6 +303,7 @@ const SEED_FRAMES = [
       truncated: false,
       text: '假引擎预览 OCR 文本：测试用识别结果。',
     },
+    ocr_skip: '',
   },
   {
     id: 'f2',
@@ -309,6 +326,8 @@ const SEED_FRAMES = [
     uia: null,
     elements_preview: [],
     ocr: null,
+    // 本帧因树文本/OCR 结果“够用”没跑 OCR：文案与引擎契约 §1.3 一致。
+    ocr_skip: '文本已够用：0 字（门槛 40 字）',
   },
 ]
 
@@ -347,6 +366,7 @@ function frameSummary(frame) {
     elements: frame.uia?.elements ?? (frame.elements_preview?.length ?? 0),
     aligned: frame.aligned !== false,
     deduped_hits: frame.deduped_hits ?? 0,
+    ocr_skip: frame.ocr_skip ?? '',
   }
 }
 
@@ -400,6 +420,7 @@ function captureFrame() {
       { role: 'Document', name: 'Fixture 立即采集窗口', value: '', rect: [0, 0, 1920, 1040], depth: 0 },
     ],
     ocr: null,
+    ocr_skip: '',
   }
   storeFrame(frame)
   return frame
@@ -452,6 +473,7 @@ function captureLiveFrame() {
       truncated: false,
       text: `假引擎预览 OCR 文本：实时帧 ${liveSeq}`,
     },
+    ocr_skip: '',
   }
   storeFrame(frame)
   return frame
@@ -524,6 +546,28 @@ function handlePreviewConfigSet(id, params) {
     if (typeof patch.ocr_engine === 'string') previewOcrEngine = patch.ocr_engine
     if (typeof patch.ocr_lang === 'string') previewOcrLang = patch.ocr_lang
     if (typeof patch.ocr_scale === 'number') previewOcrScale = patch.ocr_scale
+    if (patch.ocr_trigger_mode === 'auto' || patch.ocr_trigger_mode === 'always') {
+      previewOcrTriggerMode = patch.ocr_trigger_mode
+    }
+    if (typeof patch.ocr_min_chars === 'number' && Number.isFinite(patch.ocr_min_chars)) {
+      previewOcrMinChars = Math.min(4000, Math.max(0, Math.round(patch.ocr_min_chars)))
+    }
+    if (typeof patch.ocr_min_lines === 'number' && Number.isFinite(patch.ocr_min_lines)) {
+      previewOcrMinLines = Math.min(400, Math.max(0, Math.round(patch.ocr_min_lines)))
+    }
+    if (Array.isArray(patch.ocr_force_processes)) {
+      // 与引擎归一化一致：trim、去空、小写去重、最多 20 项。
+      const processes = []
+      for (const item of patch.ocr_force_processes) {
+        if (typeof item !== 'string') continue
+        const name = item.trim()
+        if (name.length === 0) continue
+        if (processes.some((existing) => existing.toLowerCase() === name.toLowerCase())) continue
+        processes.push(name)
+        if (processes.length >= 20) break
+      }
+      previewOcrForceProcesses = processes
+    }
     if (typeof patch.sources === 'object' && patch.sources !== null && !Array.isArray(patch.sources)) {
       for (const [key, enabled] of Object.entries(patch.sources)) {
         if (typeof enabled === 'boolean' && key in previewSources) previewSources[key] = enabled

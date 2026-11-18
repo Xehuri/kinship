@@ -197,6 +197,20 @@ export type PreviewOcrEngineId = 'auto' | 'winsdk' | 'tesseract' | 'rapidocr' | 
 /** 元素矩形：[左, 上, 右, 下]（只读，渲染层只读取不修改）。 */
 export type PreviewElementRect = readonly [number, number, number, number]
 
+/** OCR 触发策略：auto 按条件判断；always 每帧都跑（仍受引擎可用性与限流约束）。 */
+export type PreviewOcrTriggerMode = 'auto' | 'always'
+
+/** OCR 触发条件（status.ocr.trigger）；旧引擎缺失该组。 */
+export interface PreviewOcrTriggerConfig {
+  readonly mode: PreviewOcrTriggerMode
+  /** auto 模式下树文本字符数低于该值就跑 OCR；0 表示不按字符数判断。 */
+  readonly minChars: number
+  /** auto 模式下树文本非空行数低于该值就跑 OCR；0 表示不启用行数判断。 */
+  readonly minLines: number
+  /** 额外强制 OCR 的进程名（basename，最多 20 个）。 */
+  readonly forceProcesses: readonly string[]
+}
+
 /** OCR 引擎能力项（status.ocr.engines）。 */
 export interface PreviewOcrEngine {
   id: string
@@ -222,6 +236,8 @@ export interface PreviewOcrStatus {
   available: boolean
   detail: string
   engines: readonly PreviewOcrEngine[]
+  /** OCR 触发条件；旧引擎缺失为 undefined（渲染层据此隐藏该组控件）。 */
+  trigger?: PreviewOcrTriggerConfig
 }
 
 /** status.uia.last：最近一次 UIA 探测结果。 */
@@ -374,6 +390,8 @@ export interface PreviewFrameSummary {
   readonly elements: number
   readonly aligned: boolean
   readonly dedupedHits: number
+  /** 未跑 OCR 的原因（引擎 `ocr_skip`）；OCR 跑过或旧引擎缺失时为空串。 */
+  readonly ocrSkipReason: string
 }
 
 /** `preview.history`：当前保存的帧（新 -> 旧）与环形缓冲容量。 */
@@ -404,6 +422,8 @@ export interface PreviewFrameDetail {
   readonly uia: PreviewUiaInfo | null
   readonly elementsPreview: readonly PreviewUiaNode[]
   readonly ocr: PreviewOcr | null
+  /** 未跑 OCR 的原因（引擎 `ocr_skip`）；OCR 跑过或旧引擎缺失时为空串。 */
+  readonly ocrSkipReason: string
 }
 
 /** `preview.windows` 的窗口条目（枚举成功时的顶层可见窗口）。 */
@@ -498,6 +518,14 @@ export interface PreviewConfigPatch {
   ocrLang?: string
   /** OCR 前放大倍率，0 表示引擎默认，范围 0..3。 */
   ocrScale?: number
+  /** OCR 触发策略：auto（按条件判断）或 always（每帧都跑）。 */
+  ocrTriggerMode?: PreviewOcrTriggerMode
+  /** auto 模式下触发 OCR 的最少字符数（0 表示不按字符数判断），范围 0..4000。 */
+  ocrMinChars?: number
+  /** auto 模式下触发 OCR 的最少非空行数（0 表示不启用），范围 0..400。 */
+  ocrMinLines?: number
+  /** 额外强制 OCR 的进程名（basename，最多 20 个）。 */
+  ocrForceProcesses?: readonly string[]
   /** 命中即跳过整帧的进程名列表（隐私门）。 */
   privacySkipProcesses?: string[]
   sources?: Partial<Record<PreviewSourceKey, boolean>>

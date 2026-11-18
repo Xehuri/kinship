@@ -19,6 +19,8 @@ import type {
   PreviewOcr,
   PreviewOcrEngine,
   PreviewOcrStatus,
+  PreviewOcrTriggerConfig,
+  PreviewOcrTriggerMode,
   PreviewSourceKey,
   PreviewSourceState,
   PreviewStatus,
@@ -42,6 +44,10 @@ const PREVIEW_SOURCE_KEYS: readonly PreviewSourceKey[] = [
   'clipboard',
   'activity',
 ]
+
+// OCR 触发条件（契约 §2）：引擎侧 snake_case，桌面侧 camelCase。
+const DEFAULT_OCR_MIN_CHARS = 40
+const MAX_OCR_FORCE_PROCESSES = 20
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -123,12 +129,35 @@ function mapOcrStatus(value: unknown): PreviewOcrStatus | undefined {
     const engine = mapOcrEngine(item)
     if (engine !== null) engines.push(engine)
   }
-  return {
+  const status: PreviewOcrStatus = {
     selected: readString(value['selected']),
     engine: readString(value['engine']),
     available: readBoolean(value['available']),
     detail: readString(value['detail']),
     engines,
+  }
+  // 旧引擎没有 trigger 组：缺失时不设置字段（渲染层据此隐藏触发条件控件）。
+  const trigger = mapOcrTrigger(value['trigger'])
+  if (trigger !== undefined) status.trigger = trigger
+  return status
+}
+
+function mapOcrTrigger(value: unknown): PreviewOcrTriggerConfig | undefined {
+  if (!isRecord(value)) return undefined
+  const mode: PreviewOcrTriggerMode = value['mode'] === 'always' ? 'always' : 'auto'
+  const forceProcesses: string[] = []
+  for (const item of readArray(value['force_processes'])) {
+    if (typeof item !== 'string') continue
+    const name = item.trim()
+    if (name.length === 0) continue
+    forceProcesses.push(name)
+    if (forceProcesses.length >= MAX_OCR_FORCE_PROCESSES) break
+  }
+  return {
+    mode,
+    minChars: readNumber(value['min_chars'], DEFAULT_OCR_MIN_CHARS),
+    minLines: readNumber(value['min_lines'], 0),
+    forceProcesses,
   }
 }
 
@@ -279,6 +308,8 @@ function mapFrameDetail(value: unknown): PreviewFrameDetail {
     uia: mapFrameUia(record['uia']),
     elementsPreview: mapUiaNodes(record['elements_preview']),
     ocr: mapOcr(record['ocr']),
+    // 引擎 `ocr_skip`：本帧没跑 OCR 的原因；旧引擎缺字段按空串处理。
+    ocrSkipReason: readString(record['ocr_skip']),
   }
 }
 
@@ -306,6 +337,7 @@ function mapFrameSummary(value: unknown): PreviewFrameSummary {
     // 与整帧一致：旧引擎缺 aligned 时按已对齐处理。
     aligned: readBoolean(record['aligned'], true),
     dedupedHits: readNumber(record['deduped_hits']),
+    ocrSkipReason: readString(record['ocr_skip']),
   }
 }
 
@@ -524,6 +556,22 @@ export function toPreviewConfigPatch(patch: PreviewConfigPatch): Record<string, 
   if (patch.ocrEngine !== undefined) result['ocr_engine'] = patch.ocrEngine
   if (patch.ocrLang !== undefined) result['ocr_lang'] = patch.ocrLang
   if (patch.ocrScale !== undefined) result['ocr_scale'] = patch.ocrScale
+  if (patch.ocrTriggerMode !== undefined) {
+    result['ocr_trigger_mode'] = patch.ocrTriggerMode
+  }
+  if (patch.ocrMinChars !== undefined) result['ocr_min_chars'] = patch.ocrMinChars
+  if (patch.ocrMinLines !== undefined) result['ocr_min_lines'] = patch.ocrMinLines
+  if (patch.ocrForceProcesses !== undefined) {
+    // 进程名逐项 trim、去空、最多 20 项（引擎侧统一转小写并去重）。
+    const processes: string[] = []
+    for (const item of patch.ocrForceProcesses) {
+      const name = item.trim()
+      if (name.length === 0) continue
+      processes.push(name)
+      if (processes.length >= MAX_OCR_FORCE_PROCESSES) break
+    }
+    result['ocr_force_processes'] = processes
+  }
   if (patch.privacySkipProcesses !== undefined) {
     // 契约 §1 的配置结构是 `privacy.skip_processes`，这里按同一层级下发。
     result['privacy'] = { skip_processes: [...patch.privacySkipProcesses] }

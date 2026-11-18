@@ -287,4 +287,77 @@ describe('preview IPC input normalizers', () => {
     expect(normalizePreviewPatch({ maxFrames: 20.6 })).toEqual({ maxFrames: 21 })
     expect(normalizePreviewPatch({ maxFrames: 'lots' })).toEqual({})
   })
+
+  it('whitelists the four OCR trigger keys and clamps the numbers', () => {
+    expect(
+      normalizePreviewPatch({
+        ocrTriggerMode: 'always',
+        ocrMinChars: 120,
+        ocrMinLines: 3,
+        ocrForceProcesses: ['chrome.exe'],
+        unknown: true,
+      }),
+    ).toEqual({
+      ocrTriggerMode: 'always',
+      ocrMinChars: 120,
+      ocrMinLines: 3,
+      ocrForceProcesses: ['chrome.exe'],
+    })
+
+    // 非法 mode 丢弃；0 是合法值（表示关闭该条判断）。
+    expect(normalizePreviewPatch({ ocrTriggerMode: 'sometimes' })).toEqual({})
+    expect(normalizePreviewPatch({ ocrTriggerMode: 1 })).toEqual({})
+    expect(normalizePreviewPatch({ ocrMinChars: 0, ocrMinLines: 0 })).toEqual({
+      ocrMinChars: 0,
+      ocrMinLines: 0,
+    })
+
+    // 整数 clamp：字符数 0..4000、行数 0..400。
+    expect(normalizePreviewPatch({ ocrMinChars: -5, ocrMinLines: -1 })).toEqual({
+      ocrMinChars: 0,
+      ocrMinLines: 0,
+    })
+    expect(normalizePreviewPatch({ ocrMinChars: 99999, ocrMinLines: 9999 })).toEqual({
+      ocrMinChars: 4000,
+      ocrMinLines: 400,
+    })
+    expect(normalizePreviewPatch({ ocrMinChars: 12.6, ocrMinLines: 2.4 })).toEqual({
+      ocrMinChars: 13,
+      ocrMinLines: 2,
+    })
+    expect(normalizePreviewPatch({ ocrMinChars: 'lots', ocrMinLines: null })).toEqual({})
+  })
+
+  it('normalizes the OCR force process list', () => {
+    // trim、丢弃非字符串/空白/超长项、大小写不敏感去重（保留首次写法）。
+    expect(
+      normalizePreviewPatch({
+        ocrForceProcesses: [
+          ' chrome.exe ',
+          'CHROME.EXE',
+          'Code.exe',
+          '',
+          '   ',
+          42,
+          null,
+          'x'.repeat(81),
+        ],
+      }),
+    ).toEqual({ ocrForceProcesses: ['chrome.exe', 'Code.exe'] })
+
+    // 80 字符是允许的最长单项。
+    expect(normalizePreviewPatch({ ocrForceProcesses: ['y'.repeat(80)] })).toEqual({
+      ocrForceProcesses: ['y'.repeat(80)],
+    })
+
+    // 空数组合法（只用内置终端名单）；非数组丢弃。
+    expect(normalizePreviewPatch({ ocrForceProcesses: [] })).toEqual({ ocrForceProcesses: [] })
+    expect(normalizePreviewPatch({ ocrForceProcesses: 'chrome.exe' })).toEqual({})
+
+    // 最多 20 项。
+    const many = Array.from({ length: 30 }, (_, index) => `app-${index}.exe`)
+    expect(normalizePreviewPatch({ ocrForceProcesses: many })).toEqual({
+      ocrForceProcesses: many.slice(0, 20),
+    })
+  })
 })

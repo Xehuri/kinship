@@ -70,6 +70,8 @@ describe('sensor-preview mapping', () => {
     expect(frame?.uia).toBeNull()
     expect(frame?.elementsPreview).toEqual([])
     expect(frame?.ocr).toBeNull()
+    // 旧引擎没有 ocr_skip：按空串处理（不显示“未跑 OCR”原因）。
+    expect(frame?.ocrSkipReason).toBe('')
   })
 
   it('rejects malformed UIA nodes and rects without throwing', () => {
@@ -251,6 +253,7 @@ describe('sensor-preview mapping', () => {
           elements: 7,
           aligned: false,
           deduped_hits: 2,
+          ocr_skip: '文本已够用：0 字（门槛 40 字）',
         },
         { id: 'legacy' },
       ],
@@ -274,6 +277,7 @@ describe('sensor-preview mapping', () => {
       elements: 7,
       aligned: false,
       dedupedHits: 2,
+      ocrSkipReason: '文本已够用：0 字（门槛 40 字）',
     })
     expect(history.frames[1]).toEqual({
       id: 'legacy',
@@ -291,6 +295,7 @@ describe('sensor-preview mapping', () => {
       elements: 0,
       aligned: true,
       dedupedHits: 0,
+      ocrSkipReason: '',
     })
   })
 
@@ -324,6 +329,7 @@ describe('sensor-preview mapping', () => {
       uia: { app: 'chrome.exe', title: '页面标题', elements: 128, elapsed_ms: 45 },
       elements_preview: [{ role: 'Document', name: '页面标题', value: '', rect: null, depth: 0 }],
       ocr: { engine: 'winsdk', ms: 10, chars: 3, text: 'OCR' },
+      ocr_skip: 'OCR 限流：距上次识别不足 8 秒，本帧跳过',
     }
 
     const bare = mapPreviewFrameDetail(record)
@@ -336,6 +342,7 @@ describe('sensor-preview mapping', () => {
     expect(bare.uia?.elements).toBe(128)
     expect(bare.elementsPreview[0]?.role).toBe('Document')
     expect(bare.ocr?.text).toBe('OCR')
+    expect(bare.ocrSkipReason).toBe('OCR 限流：距上次识别不足 8 秒，本帧跳过')
 
     expect(mapPreviewFrameDetail({ frame: record }).id).toBe('f1')
   })
@@ -350,6 +357,7 @@ describe('sensor-preview mapping', () => {
     expect(detail.uia).toBeNull()
     expect(detail.elementsPreview).toEqual([])
     expect(detail.ocr).toBeNull()
+    expect(detail.ocrSkipReason).toBe('')
   })
 
   it('maps the window list and tolerates the non-Windows fallback', () => {
@@ -456,5 +464,81 @@ describe('sensor-preview mapping', () => {
   it('maps maxFrames to the engine max_frames patch key', () => {
     expect(toPreviewConfigPatch({ maxFrames: 12 })).toEqual({ max_frames: 12 })
     expect(toPreviewConfigPatch({ maxFrames: undefined })).toEqual({})
+  })
+
+  it('maps the OCR trigger config from preview.status', () => {
+    const status = mapPreviewStatus({
+      ocr: {
+        selected: 'auto',
+        engines: [],
+        trigger: {
+          mode: 'always',
+          min_chars: 120,
+          min_lines: 5,
+          force_processes: [' chrome.exe ', '', 'Code.exe'],
+        },
+      },
+    })
+    expect(status.ocr?.trigger).toEqual({
+      mode: 'always',
+      minChars: 120,
+      minLines: 5,
+      forceProcesses: ['chrome.exe', 'Code.exe'],
+    })
+
+    // trigger 缺字段时走契约默认值（auto / 40 / 0 / 空列表）。
+    expect(mapPreviewStatus({ ocr: { trigger: {} } }).ocr?.trigger).toEqual({
+      mode: 'auto',
+      minChars: 40,
+      minLines: 0,
+      forceProcesses: [],
+    })
+    // 未知 mode 归回 auto；非数组的 force_processes 视为空。
+    expect(
+      mapPreviewStatus({ ocr: { trigger: { mode: 'sometimes', force_processes: 'x' } } }).ocr
+        ?.trigger,
+    ).toEqual({ mode: 'auto', minChars: 40, minLines: 0, forceProcesses: [] })
+
+    // 旧引擎没有 trigger：不设字段（渲染层据此隐藏触发条件控件）。
+    expect(mapPreviewStatus({ ocr: { engines: [] } }).ocr?.trigger).toBeUndefined()
+    expect(mapPreviewStatus({ ocr: { trigger: 'auto' } }).ocr?.trigger).toBeUndefined()
+    expect(mapPreviewStatus({}).ocr).toBeUndefined()
+  })
+
+  it('maps the four OCR trigger patch keys to engine snake_case', () => {
+    expect(
+      toPreviewConfigPatch({
+        ocrTriggerMode: 'always',
+        ocrMinChars: 120,
+        ocrMinLines: 3,
+        ocrForceProcesses: [' chrome.exe ', 'Code.exe', '', '   '],
+      }),
+    ).toEqual({
+      ocr_trigger_mode: 'always',
+      ocr_min_chars: 120,
+      ocr_min_lines: 3,
+      ocr_force_processes: ['chrome.exe', 'Code.exe'],
+    })
+
+    // 空数组是合法值：只用内置终端名单。
+    expect(toPreviewConfigPatch({ ocrForceProcesses: [] })).toEqual({
+      ocr_force_processes: [],
+    })
+    // 映射层再兜一次最多 20 项。
+    const many = Array.from({ length: 30 }, (_, index) => `app-${index}.exe`)
+    expect(toPreviewConfigPatch({ ocrForceProcesses: many })).toEqual({
+      ocr_force_processes: many.slice(0, 20),
+    })
+    expect(toPreviewConfigPatch({})).toEqual({})
+  })
+
+  it('maps ocr_skip on the preview.frame event payload', () => {
+    expect(
+      mapPreviewEventPayload({
+        id: 'live-9',
+        ocr_skip: '文本已够用：19 字（门槛 40 字）',
+      }).ocrSkipReason,
+    ).toBe('文本已够用：19 字（门槛 40 字）')
+    expect(mapPreviewEventPayload({ id: 'live-9' }).ocrSkipReason).toBe('')
   })
 })

@@ -73,6 +73,7 @@ const ENGINE_PREVIEW_STATUS: Record<string, unknown> = {
         lang: '',
       },
     ],
+    trigger: { mode: 'auto', min_chars: 40, min_lines: 0, force_processes: ['chrome.exe'] },
   },
   uia: {
     selected: 'uiautomation',
@@ -115,6 +116,7 @@ const ENGINE_FRAME_SUMMARY = {
   elements: 128,
   aligned: false,
   deduped_hits: 2,
+  ocr_skip: '文本已够用：13 字（门槛 40 字）',
 }
 
 const ENGINE_FRAME = {
@@ -157,6 +159,7 @@ const ENGINE_FRAME = {
     text: '识别到的文字',
     detail: '这次识别失败了',
   },
+  ocr_skip: 'OCR 限流：距上次识别不足 8 秒，本帧跳过',
 }
 
 class FakeChild extends EventEmitter {
@@ -1091,6 +1094,12 @@ describe('SensorSupervisor (stdio JSON-RPC)', () => {
       detail: '未检测到 tesseract 命令',
       lang: '',
     })
+    expect(status.ocr?.trigger).toEqual({
+      mode: 'auto',
+      minChars: 40,
+      minLines: 0,
+      forceProcesses: ['chrome.exe'],
+    })
     expect(status.uia).toEqual({
       selected: 'uiautomation',
       available: true,
@@ -1177,6 +1186,7 @@ describe('SensorSupervisor (stdio JSON-RPC)', () => {
         elements: 128,
         aligned: false,
         dedupedHits: 2,
+        ocrSkipReason: '文本已够用：13 字（门槛 40 字）',
       },
     ])
     expect(harness.children[0]?.requests.at(-1)?.params).toEqual({ limit: 5 })
@@ -1186,6 +1196,7 @@ describe('SensorSupervisor (stdio JSON-RPC)', () => {
     expect(detail.thumb).toBe('data:image/jpeg;base64,AAAA')
     expect(detail.text).toBe('可访问性树里的结构化文本')
     expect(detail.ocr?.text).toBe('识别到的文字')
+    expect(detail.ocrSkipReason).toBe('OCR 限流：距上次识别不足 8 秒，本帧跳过')
     expect(detail.elementsPreview).toHaveLength(2)
     expect(harness.children[0]?.requests.at(-1)?.params).toEqual({ id: 'f1' })
 
@@ -1270,6 +1281,7 @@ describe('SensorSupervisor (stdio JSON-RPC)', () => {
         elements: 128,
         aligned: false,
         dedupedHits: 2,
+        ocrSkipReason: '文本已够用：13 字（门槛 40 字）',
       },
     ])
 
@@ -1369,6 +1381,10 @@ describe('SensorSupervisor (stdio JSON-RPC)', () => {
       ocrEngine: 'tesseract',
       ocrLang: 'chi_sim+eng',
       ocrScale: 1.5,
+      ocrTriggerMode: 'always',
+      ocrMinChars: 120,
+      ocrMinLines: 4,
+      ocrForceProcesses: [' chrome.exe ', 'Code.exe'],
       privacySkipProcesses: ['KeePass.exe', '1Password.exe'],
       sources: { uia: false },
     })
@@ -1383,6 +1399,10 @@ describe('SensorSupervisor (stdio JSON-RPC)', () => {
         ocr_engine: 'tesseract',
         ocr_lang: 'chi_sim+eng',
         ocr_scale: 1.5,
+        ocr_trigger_mode: 'always',
+        ocr_min_chars: 120,
+        ocr_min_lines: 4,
+        ocr_force_processes: ['chrome.exe', 'Code.exe'],
         privacy: { skip_processes: ['KeePass.exe', '1Password.exe'] },
         sources: { uia: false },
       },

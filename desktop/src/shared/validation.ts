@@ -10,6 +10,7 @@ import type {
   PreviewCaptureMode,
   PreviewConfigPatch,
   PreviewOcrEngineId,
+  PreviewOcrTriggerMode,
   PreviewSourceKey,
   PreviewUiaTestOptions,
   SensorConfigPatch,
@@ -439,7 +440,8 @@ export function normalizeSensorPatch(value: unknown): SensorConfigPatch {
 }
 
 // 预览配置只接受契约字段：enabled、intervalSeconds、minIntervalSeconds、captureMode、
-// maxFrames、ocrEngine、ocrLang、ocrScale、privacySkipProcesses、sources；其余键一律丢弃。
+// maxFrames、ocrEngine、ocrLang、ocrScale、ocrTriggerMode、ocrMinChars、ocrMinLines、
+// ocrForceProcesses、privacySkipProcesses、sources；其余键一律丢弃。
 const PREVIEW_SOURCE_KEYS: readonly PreviewSourceKey[] = [
   'screen',
   'ocr',
@@ -459,6 +461,11 @@ const PREVIEW_OCR_ENGINES: ReadonlySet<string> = new Set<PreviewOcrEngineId>([
   'rapidocr',
   'off',
 ])
+// OCR 触发策略（契约 §2.2：auto / always）
+const PREVIEW_OCR_TRIGGER_MODES: ReadonlySet<string> = new Set<PreviewOcrTriggerMode>([
+  'auto',
+  'always',
+])
 const MIN_PREVIEW_INTERVAL_SECONDS = 1
 const MAX_PREVIEW_INTERVAL_SECONDS = 3600
 // 软触发去抖窗口（契约 v2：1..60 秒）
@@ -470,6 +477,14 @@ const MAX_PREVIEW_MAX_FRAMES = 60
 // OCR 放大倍率（契约 v2：0..3，0 表示引擎默认）
 const MIN_PREVIEW_OCR_SCALE = 0
 const MAX_PREVIEW_OCR_SCALE = 3
+// OCR 触发条件（契约 §2.2）：字符数 0..4000、行数 0..400、强制进程最多 20 项，每项 1..80 字符
+const MIN_PREVIEW_OCR_MIN_CHARS = 0
+const MAX_PREVIEW_OCR_MIN_CHARS = 4000
+const MIN_PREVIEW_OCR_MIN_LINES = 0
+const MAX_PREVIEW_OCR_MIN_LINES = 400
+const MAX_PREVIEW_OCR_FORCE_PROCESSES = 20
+const MIN_PREVIEW_OCR_FORCE_PROCESS_LENGTH = 1
+const MAX_PREVIEW_OCR_FORCE_PROCESS_LENGTH = 80
 const MAX_PREVIEW_OCR_LANG_LENGTH = 64
 const MAX_PREVIEW_SKIP_PROCESSES = 32
 const MAX_PREVIEW_SKIP_PROCESS_LENGTH = 120
@@ -546,6 +561,51 @@ export function normalizePreviewPatch(value: unknown): PreviewConfigPatch {
   const ocrScale = value.ocrScale
   if (typeof ocrScale === 'number' && Number.isFinite(ocrScale)) {
     patch.ocrScale = Math.min(MAX_PREVIEW_OCR_SCALE, Math.max(MIN_PREVIEW_OCR_SCALE, ocrScale))
+  }
+
+  const ocrTriggerMode = value.ocrTriggerMode
+  if (typeof ocrTriggerMode === 'string' && PREVIEW_OCR_TRIGGER_MODES.has(ocrTriggerMode)) {
+    patch.ocrTriggerMode = ocrTriggerMode as PreviewOcrTriggerMode
+  }
+
+  const ocrMinChars = value.ocrMinChars
+  if (typeof ocrMinChars === 'number' && Number.isFinite(ocrMinChars)) {
+    patch.ocrMinChars = Math.min(
+      MAX_PREVIEW_OCR_MIN_CHARS,
+      Math.max(MIN_PREVIEW_OCR_MIN_CHARS, Math.round(ocrMinChars)),
+    )
+  }
+
+  const ocrMinLines = value.ocrMinLines
+  if (typeof ocrMinLines === 'number' && Number.isFinite(ocrMinLines)) {
+    patch.ocrMinLines = Math.min(
+      MAX_PREVIEW_OCR_MIN_LINES,
+      Math.max(MIN_PREVIEW_OCR_MIN_LINES, Math.round(ocrMinLines)),
+    )
+  }
+
+  const rawForceProcesses = value.ocrForceProcesses
+  if (Array.isArray(rawForceProcesses)) {
+    const processes: string[] = []
+    const seen = new Set<string>()
+    for (const item of rawForceProcesses) {
+      if (typeof item !== 'string') continue
+      const name = item.trim()
+      if (
+        name.length < MIN_PREVIEW_OCR_FORCE_PROCESS_LENGTH ||
+        name.length > MAX_PREVIEW_OCR_FORCE_PROCESS_LENGTH
+      ) {
+        continue
+      }
+      // 引擎按小写比对进程名：去重也用小写键，避免同一进程两种写法。
+      const key = name.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      processes.push(name)
+      if (processes.length >= MAX_PREVIEW_OCR_FORCE_PROCESSES) break
+    }
+    // 空数组是合法值：表示只用内置终端名单。
+    patch.ocrForceProcesses = processes
   }
 
   const rawSkipProcesses = value.privacySkipProcesses
