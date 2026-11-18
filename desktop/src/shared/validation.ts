@@ -1,6 +1,5 @@
 import { UrlValidationError, isLoopbackHost, normalizeServerUrl } from '../main/lib/url'
 import type { UrlErrorCode } from '../main/lib/url'
-import { DEFAULT_SENSOR_PORT } from './constants'
 import { MAX_NETWORK_LAYERS, NETWORK_LAYER_TYPES, NETWORK_TLS_MODES } from './network'
 import type {
   EndpointCandidate,
@@ -8,6 +7,8 @@ import type {
   NetworkLayer,
   NetworkLayerTlsMode,
   NetworkLayerType,
+  PreviewConfigPatch,
+  PreviewSourceKey,
   SensorConfigPatch,
   TransportConfig,
   TransportMode,
@@ -387,17 +388,6 @@ export function isHttpUrl(value: unknown): value is string {
   }
 }
 
-export function normalizePort(value: unknown, fallback: number = DEFAULT_SENSOR_PORT): number {
-  const candidate =
-    typeof value === 'number'
-      ? value
-      : typeof value === 'string'
-        ? Number.parseInt(value, 10)
-        : Number.NaN
-  if (!Number.isInteger(candidate) || candidate < 1 || candidate > 65535) return fallback
-  return candidate
-}
-
 export function normalizeSensorPatch(value: unknown): SensorConfigPatch {
   if (!isRecord(value)) return {}
 
@@ -443,4 +433,79 @@ export function normalizeSensorPatch(value: unknown): SensorConfigPatch {
   }
 
   return patch
+}
+
+// 预览配置只接受契约字段：enabled、intervalSeconds、sources；其余键一律丢弃。
+const PREVIEW_SOURCE_KEYS: readonly PreviewSourceKey[] = [
+  'screen',
+  'ocr',
+  'apps',
+  'clipboard',
+  'activity',
+]
+const MIN_PREVIEW_INTERVAL_SECONDS = 1
+const MAX_PREVIEW_INTERVAL_SECONDS = 3600
+const DEFAULT_PREVIEW_FRAMES_LIMIT = 10
+const MAX_PREVIEW_FRAMES_LIMIT = 50
+const DEFAULT_PREVIEW_APPS_LIMIT = 10
+const MAX_PREVIEW_APPS_LIMIT = 50
+const DEFAULT_PREVIEW_CLIPBOARD_LIMIT = 20
+const MAX_PREVIEW_CLIPBOARD_LIMIT = 100
+const DEFAULT_PREVIEW_ACTIVITY_MINUTES = 60
+const MAX_PREVIEW_ACTIVITY_MINUTES = 1440
+
+export function normalizePreviewPatch(value: unknown): PreviewConfigPatch {
+  if (!isRecord(value)) return {}
+
+  const patch: PreviewConfigPatch = {}
+  if (typeof value.enabled === 'boolean') patch.enabled = value.enabled
+
+  const interval = value.intervalSeconds
+  if (typeof interval === 'number' && Number.isFinite(interval)) {
+    const rounded = Math.round(interval)
+    if (rounded >= MIN_PREVIEW_INTERVAL_SECONDS && rounded <= MAX_PREVIEW_INTERVAL_SECONDS) {
+      patch.intervalSeconds = rounded
+    }
+  }
+
+  const rawSources = value.sources
+  if (isRecord(rawSources)) {
+    const sources: Partial<Record<PreviewSourceKey, boolean>> = {}
+    for (const key of PREVIEW_SOURCE_KEYS) {
+      const enabled = rawSources[key]
+      if (typeof enabled === 'boolean') sources[key] = enabled
+    }
+    if (Object.keys(sources).length > 0) patch.sources = sources
+  }
+
+  return patch
+}
+
+export function clampPreviewFramesLimit(value: unknown): number {
+  return clampInteger(value, 1, MAX_PREVIEW_FRAMES_LIMIT, DEFAULT_PREVIEW_FRAMES_LIMIT)
+}
+
+export function clampPreviewAppsLimit(value: unknown): number {
+  return clampInteger(value, 1, MAX_PREVIEW_APPS_LIMIT, DEFAULT_PREVIEW_APPS_LIMIT)
+}
+
+export function clampPreviewClipboardLimit(value: unknown): number {
+  return clampInteger(value, 1, MAX_PREVIEW_CLIPBOARD_LIMIT, DEFAULT_PREVIEW_CLIPBOARD_LIMIT)
+}
+
+export function clampPreviewActivityMinutes(value: unknown): number {
+  return clampInteger(
+    value,
+    1,
+    MAX_PREVIEW_ACTIVITY_MINUTES,
+    DEFAULT_PREVIEW_ACTIVITY_MINUTES,
+  )
+}
+
+function clampInteger(value: unknown, min: number, max: number, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+  const rounded = Math.round(value)
+  if (rounded < min) return min
+  if (rounded > max) return max
+  return rounded
 }

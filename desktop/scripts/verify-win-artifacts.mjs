@@ -23,8 +23,6 @@ const ZIP_EXPECTED = [
   "resources/pc-sensor/app/pc_sensor/pairing.py",
   "resources/pc-sensor/app/pc_sensor/transport.py",
   "resources/pc-sensor/manifest.json",
-  "resources/pc-sensor/app/static/vendor/chart.umd.min.js",
-  "resources/pc-sensor/app/assets/tray-icon-64.png",
 ];
 const UNPACKED_EXPECTED = [
   "Kinship Desktop.exe",
@@ -34,7 +32,6 @@ const UNPACKED_EXPECTED = [
   "resources/pc-sensor/app/pc_sensor_app.py",
   "resources/pc-sensor/app/pc_sensor/pairing.py",
   "resources/pc-sensor/app/pc_sensor/transport.py",
-  "resources/pc-sensor/app/assets/tray-icon-64.png",
 ];
 const ASAR_EXPECTED = [
   "/dist/main/main.js",

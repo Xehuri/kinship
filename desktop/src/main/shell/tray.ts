@@ -8,7 +8,6 @@ import type { SensorSupervisor } from '../lib/sensor-supervisor'
 export interface TrayMenuActions {
   openMain(): void
   openSettings(): void
-  openSensorPanel(): void
   restartSensor(): void
   openLogs(): void
   quit(): void
@@ -19,8 +18,6 @@ const STATE_LABELS: Readonly<Record<SensorState, string>> = Object.freeze({
   stopped: '已停止',
   starting: '启动中',
   running: '运行中',
-  external: '外部实例',
-  conflict: '端口冲突',
   'runtime-missing': '缺少运行时',
   crashed: '已崩溃',
   stopping: '停止中',
@@ -43,7 +40,6 @@ export function buildTrayMenuTemplate(
       label: `PC 采集端：${trayStateLabel(status.state)}`,
       enabled: false,
     },
-    { label: '打开采集端面板', click: () => actions.openSensorPanel() },
     { label: '重启采集端', click: () => actions.restartSensor() },
     { label: '打开日志', click: () => actions.openLogs() },
     { type: 'separator' },
@@ -55,7 +51,6 @@ export interface CreateAppTrayOptions {
   readonly iconPath: string
   readonly controller: AppController
   readonly supervisor: SensorSupervisor
-  readonly openSensorPanel: () => Promise<void>
   readonly getStatus: () => SensorStatus
   readonly log: (
     message: string,
@@ -123,9 +118,6 @@ export function createAppTray(options: CreateAppTrayOptions): Tray | null {
       openSettings: () => {
         run('打开服务器设置', () => options.controller.openControl('settings'))
       },
-      openSensorPanel: () => {
-        run('打开采集端面板', options.openSensorPanel)
-      },
       restartSensor: () => {
         run('重启采集端', () => options.supervisor.restart())
       },
@@ -144,7 +136,7 @@ export function createAppTray(options: CreateAppTrayOptions): Tray | null {
         return
       }
 
-      const signature = `${status.state}|${String(status.running)}|${String(status.enabled)}|${String(status.port)}`
+      const signature = `${status.state}|${String(status.running)}|${String(status.enabled)}`
       if (signature === lastSignature) return
       lastSignature = signature
 

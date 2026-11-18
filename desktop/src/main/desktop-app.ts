@@ -1,11 +1,6 @@
 import { join } from 'node:path'
 import { app, type BrowserWindow, type Tray, type WebContents } from 'electron'
-import {
-  DEFAULT_SENSOR_PORT,
-  LOG_DIRECTORY_NAME,
-  LOG_FILENAME,
-  SENSOR_PORT_SCAN_RANGE,
-} from '../shared/constants'
+import { LOG_DIRECTORY_NAME, LOG_FILENAME } from '../shared/constants'
 import { IPC } from '../shared/ipc'
 import type { SensorStatus } from '../shared/types'
 import { AppController, type SpaAccessResult } from './app-controller'
@@ -18,7 +13,6 @@ import { waitForStartupAuth } from './lib/startup-auth'
 import { installAuthFailureGuard } from './shell/auth-guard'
 import { buildTokenInjectionScript } from './shell/token-inject'
 import { createAppTray } from './shell/tray'
-import { openSensorWindow } from './windows/sensor-window'
 
 const TOKEN_STATUS_THROTTLE_MS = 30_000
 const DEFAULT_TOKEN_POLL_MS = 300_000
@@ -93,8 +87,6 @@ export class DesktopApp {
     const supervisor = new SensorSupervisor({
       paths,
       parentPid: process.pid,
-      preferredPort: DEFAULT_SENSOR_PORT,
-      maxPort: SENSOR_PORT_SCAN_RANGE.end,
       getServerUrl: () => controller.getServerUrl(),
       getTransport: () => controller.getTransport(),
       getTlsPolicy: () => controller.getSensorTlsPolicy(),
@@ -106,9 +98,6 @@ export class DesktopApp {
         warn: (message, fields) => logger.warn(message, fields),
         error: (message, fields) => logger.error(message, fields),
       },
-      fakeSensorUrl: process.env.AXEUH_FAKE_SENSOR_URL,
-      fakeSensorToken: process.env.AXEUH_FAKE_SENSOR_TOKEN,
-      fakeSensorInstanceId: process.env.AXEUH_FAKE_SENSOR_INSTANCE_ID,
     })
     this.supervisor = supervisor
     this.exposeQaBridge(supervisor)
@@ -235,8 +224,6 @@ export class DesktopApp {
       state: 'stopped',
       enabled: false,
       running: false,
-      port: DEFAULT_SENSOR_PORT,
-      panelUrl: '',
       logPath: paths.logPath,
     }
   }
@@ -365,23 +352,10 @@ export class DesktopApp {
       iconPath,
       controller,
       supervisor,
-      openSensorPanel: async () => {
-        await supervisor.start()
-        const status = await supervisor.getStatus()
-        this.lastStatus = status
-        if (status.state === 'runtime-missing' || status.state === 'conflict') {
-          throw new Error(status.lastError ?? 'PC 采集端不可用')
-        }
-        openSensorWindow({
-          baseUrl: supervisor.getBaseUrl(),
-          parent: controller.getMainWindow() ?? undefined,
-        })
-      },
       getStatus: () => this.lastStatus ?? {
         state: 'stopped',
         enabled: false,
         running: false,
-        port: DEFAULT_SENSOR_PORT,
       },
       log: (message, fields) => logger.info(message, fields),
     })

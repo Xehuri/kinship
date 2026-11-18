@@ -1,189 +1,277 @@
-import { createServer } from 'node:http'
+// 假 PC 采集端 fixture（stdio JSON-RPC 版）。
+// 生成一个 fixture 根目录：runtime/python.exe（指向假引擎的启动脚本）+ app/pc_sensor_app.py 占位。
+// 桌面端通过 AXEUH_PC_SENSOR_ROOT 指向该根目录，即可像真实内置采集端一样被 supervisor 拉起。
+import { spawn } from 'node:child_process'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-const VERSION = '2.1.0'
+const FIXTURE_DIR = dirname(fileURLToPath(import.meta.url))
+export const ENGINE_PATH = join(FIXTURE_DIR, 'fake-sensor-engine.mjs')
+const DEFAULT_BACKEND_TOKEN = 'fixture-backend-token'
 
-const DEFAULT_CONFIG = {
-  enabled: true,
-  server_url: '',
-  username: '',
-  agent_id: 'fixture-agent',
-  agent_name: 'Fixture PC',
-  idle_threshold: 300,
-  window_enabled: true,
-  idle_enabled: true,
-  screen_enabled: true,
-  ssl_verify: true,
-  ssl_ca_file: '',
-  backend_token: '',
+function readJson(path, fallback) {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'))
+  } catch {
+    return fallback
+  }
 }
 
-function readBody(req) {
-  return new Promise((resolve, reject) => {
-    const chunks = []
-    req.on('data', (chunk) => chunks.push(chunk))
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
-    req.on('error', reject)
+function readRequestsFile(path) {
+  if (!existsSync(path)) return []
+  const requests = []
+  for (const line of readFileSync(path, 'utf8').split('\n')) {
+    const trimmed = line.trim()
+    if (trimmed.length === 0) continue
+    try {
+      const parsed = JSON.parse(trimmed)
+      if (typeof parsed === 'object' && parsed !== null) requests.push(parsed)
+    } catch {
+      // 半行写入时忽略
+    }
+  }
+  return requests
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms)
   })
 }
 
-function sendJson(res, status, payload) {
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
-  res.end(JSON.stringify(payload))
+function spawnFakeEngine(root, stateDir, env, engines) {
+  const child = spawn(
+    process.execPath,
+    [
+      ENGINE_PATH,
+      '--stdio',
+      '--data-dir',
+      join(root, 'data'),
+      '--parent-pid',
+      String(process.pid),
+    ],
+    {
+      cwd: join(root, 'app'),
+      env: { ...process.env, ...env },
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    },
+  )
+
+  const pending = new Map()
+  const listeners = { ready: [], status: [], exit: [] }
+  let nextId = 1
+  let buffer = ''
+  let exited = false
+  let resolveReady
+  let rejectReady
+  let resolveExit
+  const ready = new Promise((resolve, reject) => {
+    resolveReady = resolve
+    rejectReady = reject
+  })
+  const exitPromise = new Promise((resolve) => {
+    resolveExit = resolve
+  })
+
+  function rejectPending(reason) {
+    for (const [, call] of pending) {
+      call.reject(Object.assign(new Error(reason), { code: 'closed' }))
+    }
+    pending.clear()
+  }
+
+  function handleLine(line) {
+    const trimmed = line.trim()
+    if (trimmed.length === 0) return
+    let message
+    try {
+      message = JSON.parse(trimmed)
+    } catch {
+      return
+    }
+    if (typeof message !== 'object' || message === null) return
+
+    if (typeof message.id === 'number') {
+      const call = pending.get(message.id)
+      if (call === undefined) return
+      pending.delete(message.id)
+      if (message.ok === true) {
+        call.resolve(message.result)
+      } else {
+        const error = message.error ?? {}
+        call.reject(
+          Object.assign(new Error(String(error.message ?? '采集引擎调用失败')), {
+            code: String(error.code ?? 'internal'),
+          }),
+        )
+      }
+      return
+    }
+
+    if (typeof message.event === 'string') {
+      if (message.event === 'ready') resolveReady(message.data ?? {})
+      for (const listener of listeners[message.event] ?? []) listener(message.data)
+    }
+  }
+
+  child.stdout.setEncoding('utf8')
+  child.stdout.on('data', (chunk) => {
+    buffer += chunk
+    const lines = buffer.split('\n')
+    buffer = lines.pop() ?? ''
+    for (const line of lines) handleLine(line)
+  })
+  child.stderr.setEncoding('utf8')
+  child.stderr.on('data', () => {
+    // 假引擎的 stderr 只用于异常输出，测试不消费
+  })
+  child.on('error', (error) => {
+    rejectReady(error)
+    rejectPending(error.message)
+  })
+  child.on('exit', () => {
+    exited = true
+    rejectPending('假采集引擎已退出')
+    resolveExit()
+  })
+
+  function request(method, params = {}) {
+    if (exited) {
+      return Promise.reject(Object.assign(new Error('假采集引擎已退出'), { code: 'closed' }))
+    }
+    const id = nextId
+    nextId += 1
+    return new Promise((resolve, reject) => {
+      pending.set(id, { resolve, reject })
+      child.stdin.write(`${JSON.stringify({ id, method, params })}\n`)
+    })
+  }
+
+  const handle = {
+    request,
+    on(event, listener) {
+      const list = listeners[event] ?? []
+      list.push(listener)
+      listeners[event] = list
+      return () => {
+        const index = list.indexOf(listener)
+        if (index >= 0) list.splice(index, 1)
+      }
+    },
+    waitExit() {
+      return exitPromise
+    },
+    async close() {
+      if (!exited) {
+        try {
+          await request('shutdown')
+        } catch {
+          // 引擎可能已退出
+        }
+        await Promise.race([exitPromise, sleep(2000)])
+      }
+      if (!exited) {
+        child.kill()
+        await Promise.race([exitPromise, sleep(1000)])
+      }
+    },
+  }
+  engines.push(handle)
+
+  return Promise.race([
+    ready.then(() => handle),
+    sleep(5000).then(() => {
+      rejectReady(new Error('假采集引擎未在 5 秒内发出 ready'))
+      child.kill()
+      throw new Error('假采集引擎未在 5 秒内发出 ready')
+    }),
+  ]).catch((error) => {
+    child.kill()
+    throw error
+  })
 }
 
 export async function startFakeSensor(options = {}) {
-  const token = options.token ?? 'fixture-sensor-token'
-  const backendToken = options.backendToken ?? 'fixture-backend-token'
-  const instanceId = options.instanceId ?? 'fixture-instance'
-  const agentId = options.agentId ?? 'fixture-agent'
-  const agentName = options.agentName ?? 'Fixture PC'
-  const enabled = options.enabled ?? true
+  const root = mkdtempSync(join(tmpdir(), 'axeuh-fake-sensor-'))
+  const stateDir = join(root, 'state')
+  const runtimeDir = join(root, 'runtime')
+  const appDir = join(root, 'app')
+  mkdirSync(stateDir, { recursive: true })
+  mkdirSync(runtimeDir, { recursive: true })
+  mkdirSync(appDir, { recursive: true })
 
-  let config = {
-    ...DEFAULT_CONFIG,
-    enabled,
-    agent_id: agentId,
-    agent_name: agentName,
-    backend_token: backendToken,
+  writeFileSync(join(appDir, 'pc_sensor_app.py'), '# 假采集引擎占位（e2e fixture）\n', 'utf8')
+  const pythonExe = join(runtimeDir, 'python.exe')
+  writeFileSync(
+    pythonExe,
+    `#!/bin/sh\nexec "${process.execPath}" "${ENGINE_PATH}" "$@"\n`,
+    'utf8',
+  )
+  chmodSync(pythonExe, 0o755)
+
+  const env = {
+    AXEUH_PC_SENSOR_ROOT: root,
+    AXEUH_FAKE_SENSOR_STATE_DIR: stateDir,
+    AXEUH_FAKE_SENSOR_INSTANCE_ID: options.instanceId ?? 'fixture-instance',
+    AXEUH_FAKE_SENSOR_AGENT_ID: options.agentId ?? 'fixture-agent',
+    AXEUH_FAKE_SENSOR_AGENT_NAME: options.agentName ?? 'Fixture PC',
+    AXEUH_FAKE_SENSOR_BACKEND_TOKEN: options.backendToken ?? DEFAULT_BACKEND_TOKEN,
+    AXEUH_FAKE_SENSOR_LOGGED_IN: options.loggedIn === false ? '0' : '1',
   }
-  let stopped = false
-  let shutdownTimer = null
+
+  const engines = []
   let closed = false
-  const requests = []
 
-  function configView() {
-    return { ...config, backend_token: '******' }
-  }
-
-  function authorized(req) {
-    return req.headers.authorization === `Bearer ${token}`
-  }
-
-  async function handle(req, res) {
-    const url = req.url ?? '/'
-    const parsed = new URL(url, 'http://127.0.0.1')
-    const body = req.method === 'POST' ? await readBody(req) : null
-    requests.push({ method: req.method ?? 'GET', url, headers: { ...req.headers }, body })
-
-    if (parsed.pathname === '/health' && req.method === 'GET') {
-      sendJson(res, 200, {
-        status: 'ok',
-        agent_id: agentId,
-        agent_name: agentName,
-        pid: process.pid,
-        version: VERSION,
-      })
-      return
-    }
-
-    if (!authorized(req)) {
-      sendJson(res, 401, { detail: 'unauthorized' })
-      return
-    }
-
-    if (parsed.pathname === '/pc-sensor/auth-token' && req.method === 'GET') {
-      sendJson(res, 200, { token: config.backend_token, expires_in: 3600 })
-      return
-    }
-
-    if (parsed.pathname === '/pc-sensor/status' && req.method === 'GET') {
-      sendJson(res, 200, {
-        running: true,
-        enabled: config.enabled,
-        logged_in: true,
-        window: false,
-        idle: false,
-        last_events: [],
-        queue_size: 0,
-        pid: process.pid,
-        data_dir: 'fixture-data',
-        instance_id: instanceId,
-        version: VERSION,
-      })
-      return
-    }
-
-    if (parsed.pathname === '/pc-sensor/config' && req.method === 'GET') {
-      sendJson(res, 200, configView())
-      return
-    }
-
-    if (parsed.pathname === '/pc-sensor/config' && req.method === 'POST') {
-      let patch
-      try {
-        patch = JSON.parse(body ?? '')
-      } catch {
-        sendJson(res, 400, { detail: 'invalid json' })
-        return
-      }
-      if (patch === null || typeof patch !== 'object' || Array.isArray(patch)) {
-        sendJson(res, 400, { detail: 'invalid config payload' })
-        return
-      }
-      config = { ...config, ...patch }
-      sendJson(res, 200, configView())
-      return
-    }
-
-    if (parsed.pathname === '/shutdown' && req.method === 'POST') {
-      stopped = true
-      sendJson(res, 200, { success: true })
-      shutdownTimer = setTimeout(() => {
-        void close()
-      }, 100)
-      shutdownTimer.unref()
-      return
-    }
-
-    sendJson(res, 404, { detail: 'not found', path: parsed.pathname })
-  }
-
-  const server = createServer((req, res) => {
-    void handle(req, res).catch((error) => {
-      if (!res.headersSent) sendJson(res, 500, { detail: error instanceof Error ? error.message : 'unknown' })
-      else res.end()
-    })
-  })
-
-  await new Promise((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', () => {
-      server.removeListener('error', reject)
-      resolve()
-    })
-  })
-
-  const address = server.address()
-  if (address === null || typeof address === 'string') {
-    server.close()
-    throw new Error('fake sensor did not bind a TCP port')
-  }
-
-  async function close() {
-    if (closed) return
-    closed = true
-    if (shutdownTimer) clearTimeout(shutdownTimer)
-    await new Promise((resolve) => {
-      server.close(() => resolve())
-      server.closeIdleConnections()
-      server.closeAllConnections()
-    })
+  function readState() {
+    const state = readJson(join(stateDir, 'engine-state.json'), {})
+    return typeof state === 'object' && state !== null ? state : {}
   }
 
   return {
-    port: address.port,
-    baseUrl: `http://127.0.0.1:${address.port}`,
-    token,
-    requests,
+    root,
+    stateDir,
+    env,
+    token: 'e2e-sensor-token',
+    instanceId: env.AXEUH_FAKE_SENSOR_INSTANCE_ID,
+    get requests() {
+      return readRequestsFile(join(stateDir, 'requests.jsonl'))
+    },
     get config() {
-      return configView()
+      const state = readState()
+      const config = state.config
+      return typeof config === 'object' && config !== null ? config : {}
     },
     get stopped() {
-      return stopped
+      return readState().stopped === true
     },
-    setBackendToken(nextToken) {
-      config = { ...config, backend_token: nextToken }
+    setBackendToken(token) {
+      writeFileSync(join(stateDir, 'backend-token.txt'), String(token), 'utf8')
     },
-    close,
+    spawnEngine() {
+      return spawnFakeEngine(root, stateDir, env, engines)
+    },
+    async close() {
+      if (closed) return
+      closed = true
+      for (const engine of engines) {
+        try {
+          await engine.close()
+        } catch {
+          // 已退出
+        }
+      }
+      rmSync(root, { recursive: true, force: true })
+    },
   }
 }

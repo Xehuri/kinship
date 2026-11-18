@@ -58,9 +58,7 @@ test('main window follows the SPA dark, light and glacier themes', async () => {
     env: {
       AXEUH_DISABLE_TRAY: '1',
       AXEUH_SERVER_URL: REAL_SERVER_URL,
-      AXEUH_FAKE_SENSOR_URL: sensor.baseUrl,
-      AXEUH_FAKE_SENSOR_TOKEN: sensor.token,
-      AXEUH_FAKE_SENSOR_INSTANCE_ID: 'e2e-theme-instance',
+      ...sensor.env,
     },
   })
 

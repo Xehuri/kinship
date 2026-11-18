@@ -10,6 +10,13 @@ import type {
   NetworkConfig,
   NetworkConfigSaveResult,
   NetworkStateView,
+  PreviewActivity,
+  PreviewApps,
+  PreviewClipboard,
+  PreviewConfigPatch,
+  PreviewFrameImage,
+  PreviewFrames,
+  PreviewStatus,
   SensorConfigPatch,
   SensorConfigView,
   SensorLoginTestResult,
@@ -43,7 +50,13 @@ export const IPC = Object.freeze({
   SENSOR_STOP: 'axeuh:sensor:stop',
   SENSOR_RESTART: 'axeuh:sensor:restart',
   SENSOR_TEST_LOGIN: 'axeuh:sensor:test-login',
-  SENSOR_PANEL_OPEN: 'axeuh:sensor:panel:open',
+  PREVIEW_STATUS_GET: 'axeuh:preview:status:get',
+  PREVIEW_CONFIG_SAVE: 'axeuh:preview:config:save',
+  PREVIEW_FRAMES_GET: 'axeuh:preview:frames:get',
+  PREVIEW_FRAME_IMAGE_GET: 'axeuh:preview:frame:image:get',
+  PREVIEW_APPS_GET: 'axeuh:preview:apps:get',
+  PREVIEW_CLIPBOARD_GET: 'axeuh:preview:clipboard:get',
+  PREVIEW_ACTIVITY_GET: 'axeuh:preview:activity:get',
   LOGS_OPEN: 'axeuh:logs:open',
   LOGS_READ: 'axeuh:logs:read',
   LOGS_STREAM_START: 'axeuh:logs:stream:start',
@@ -92,7 +105,13 @@ export interface DesktopApi {
   stopSensor(): Promise<IpcResult<SensorStatus>>
   restartSensor(): Promise<IpcResult<SensorStatus>>
   testSensorLogin?(): Promise<IpcResult<SensorLoginTestResult>>
-  openSensorPanel(): Promise<IpcResult<void>>
+  getPreviewStatus(): Promise<IpcResult<PreviewStatus>>
+  savePreviewConfig(patch: PreviewConfigPatch): Promise<IpcResult<PreviewStatus>>
+  getPreviewFrames(limit?: number): Promise<IpcResult<PreviewFrames>>
+  getPreviewFrameImage(id: string): Promise<IpcResult<PreviewFrameImage>>
+  getPreviewApps(limit?: number): Promise<IpcResult<PreviewApps>>
+  getPreviewClipboard(limit?: number): Promise<IpcResult<PreviewClipboard>>
+  getPreviewActivity(minutes?: number): Promise<IpcResult<PreviewActivity>>
   openLogs(): Promise<IpcResult<void>>
   readLogs?(lines?: number): Promise<IpcResult<LogsReadResult>>
   startLogStream?(options?: {

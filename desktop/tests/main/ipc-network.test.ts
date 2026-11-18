@@ -149,7 +149,6 @@ describe('network IPC', () => {
         state: 'stopped',
         enabled: false,
         running: false,
-        port: 18888,
       }),
       setLastStatus: () => undefined,
     })

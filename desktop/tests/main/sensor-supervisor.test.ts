@@ -1,46 +1,375 @@
 // @vitest-environment node
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { EventEmitter } from 'node:events'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { PassThrough } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { readJsonFile } from '../../src/main/lib/atomic-json'
 import type { SensorPaths } from '../../src/main/lib/sensor-paths'
 import { SensorRuntimeMissingError, SensorSupervisor } from '../../src/main/lib/sensor-supervisor'
-import type { SensorSupervisorOptions } from '../../src/main/lib/sensor-supervisor'
+import type {
+  SensorSupervisorLogger,
+  SensorSupervisorOptions,
+} from '../../src/main/lib/sensor-supervisor'
 import type { SensorStatus } from '../../src/shared/types'
 
-interface FakeSensorOptions {
-  readonly token?: string
-  readonly backendToken?: string
-  readonly instanceId?: string
-  readonly agentId?: string
-  readonly agentName?: string
-  readonly enabled?: boolean
-}
-
-interface FakeSensorRequest {
+interface FakeEngineRequest {
+  readonly id: number
   readonly method: string
-  readonly url: string
-  readonly headers: Record<string, string | undefined>
-  readonly body: string | null
+  readonly params: Record<string, unknown>
 }
 
-interface FakeSensor {
-  readonly port: number
-  readonly baseUrl: string
-  readonly token: string
-  readonly requests: readonly FakeSensorRequest[]
-  readonly config: Record<string, unknown>
-  readonly stopped: boolean
-  close(): Promise<void>
+interface FakeEngineOptions {
+  /** 默认 true；false 用于验证 ready 超时 */
+  readonly autoReady?: boolean
+  readonly status?: () => Record<string, unknown>
+  readonly config?: Record<string, unknown>
+  readonly authToken?: string
+  readonly authExpiresIn?: number | null
+  readonly testLogin?: Record<string, unknown>
+  /** 默认 true；false 模拟引擎忽略 shutdown */
+  readonly respondShutdown?: boolean
 }
 
-type StartFakeSensor = (options?: FakeSensorOptions) => Promise<FakeSensor>
+const ENGINE_PREVIEW_STATUS: Record<string, unknown> = {
+  ok: true,
+  enabled: true,
+  interval_seconds: 20,
+  platform: 'win32',
+  privacy: '所有预览数据仅保存在本机内存，不上传服务器',
+  sources: {
+    screen: { enabled: true, available: true, engine: 'mss', detail: '' },
+    ocr: { enabled: true, available: true, engine: 'winsdk', detail: '' },
+    apps: { enabled: true, available: true, detail: '' },
+    clipboard: { enabled: false, available: true, detail: '未开启' },
+    activity: { enabled: true, available: true, detail: '' },
+  },
+  counters: {
+    frames: 3,
+    skipped_frames: 7,
+    ocr_texts: 2,
+    clipboard_items: 0,
+    app_events: 24,
+    activity_minutes: 5,
+  },
+  last_frame_at: '2026-11-18T12:30:00+08:00',
+}
 
-function createPaths(root: string): SensorPaths {
+const ENGINE_FRAME = {
+  id: 'f1',
+  ts: '2026-11-18T12:30:00+08:00',
+  thumb: 'data:image/jpeg;base64,AAAA',
+  width: 1920,
+  height: 1080,
+  change_ratio: 0.32,
+  process: 'chrome.exe',
+  title: '页面标题',
+  ocr: {
+    engine: 'winsdk',
+    ms: 120,
+    lang: 'zh-Hans',
+    chars: 321,
+    truncated: false,
+    text: '识别到的文字',
+  },
+}
+
+class FakeChild extends EventEmitter {
+  readonly stdin = new PassThrough()
+  readonly stdout = new PassThrough()
+  readonly stderr = new PassThrough()
+  readonly requests: FakeEngineRequest[] = []
+  pid = 9876
+  killed = false
+  exitCode: number | null = null
+  shutdownRequested = false
+  config: Record<string, unknown>
+  previewEnabled = true
+  previewIntervalSeconds = 20
+  previewSources: Record<string, boolean> = {
+    screen: true,
+    ocr: true,
+    apps: true,
+    clipboard: false,
+    activity: true,
+  }
+
+  private readonly options: FakeEngineOptions
+  private buffer = ''
+
+  constructor(options: FakeEngineOptions = {}) {
+    super()
+    this.options = options
+    this.config = {
+      enabled: true,
+      server_url: '',
+      username: '',
+      agent_id: 'fixture-agent',
+      agent_name: 'Fixture PC',
+      idle_threshold: 300,
+      window_enabled: true,
+      idle_enabled: true,
+      screen_enabled: true,
+      ssl_verify: true,
+      ssl_ca_file: '',
+      backend_token: 'fixture-backend-token',
+      ...(options.config ?? {}),
+    }
+    this.stdin.setEncoding('utf8')
+    this.stdin.on('data', (chunk: string) => {
+      this.buffer += chunk
+      const lines = this.buffer.split('\n')
+      this.buffer = lines.pop() ?? ''
+      for (const line of lines) {
+        const trimmed = line.trim()
+        if (trimmed.length === 0) continue
+        this.handleRequest(JSON.parse(trimmed) as FakeEngineRequest)
+      }
+    })
+    if (options.autoReady !== false) {
+      setTimeout(() => {
+        this.sendEvent('ready', { version: '2.1.0', pid: this.pid, platform: 'win32' })
+      }, 0)
+    }
+  }
+
+  kill(): boolean {
+    this.killed = true
+    this.exit(null)
+    return true
+  }
+
+  exit(code: number | null): void {
+    if (this.exitCode !== null) return
+    this.exitCode = code
+    this.stdout.end()
+    this.emit('exit', code, null)
+  }
+
+  sendEvent(event: string, data: Record<string, unknown>): void {
+    this.stdout.write(`${JSON.stringify({ event, data })}\n`)
+  }
+
+  respond(id: number, result: unknown): void {
+    this.stdout.write(`${JSON.stringify({ id, ok: true, result })}\n`)
+  }
+
+  error(id: number, code: string, message: string): void {
+    this.stdout.write(`${JSON.stringify({ id, ok: false, error: { code, message } })}\n`)
+  }
+
+  countRequests(method: string): number {
+    return this.requests.filter((request) => request.method === method).length
+  }
+
+  private previewStatus(): Record<string, unknown> {
+    const baseSources = ENGINE_PREVIEW_STATUS['sources'] as Record<string, unknown>
+    const sources: Record<string, unknown> = {}
+    for (const [key, state] of Object.entries(baseSources)) {
+      const record = typeof state === 'object' && state !== null ? state : {}
+      sources[key] = {
+        ...record,
+        enabled: this.previewSources[key] ?? (record as Record<string, unknown>)['enabled'],
+      }
+    }
+    return {
+      ...ENGINE_PREVIEW_STATUS,
+      enabled: this.previewEnabled,
+      interval_seconds: this.previewIntervalSeconds,
+      sources,
+    }
+  }
+
+  private handleRequest(request: FakeEngineRequest): void {
+    this.requests.push(request)
+    const params = request.params ?? {}
+
+    switch (request.method) {
+      case 'ping':
+        this.respond(request.id, {
+          version: '2.1.0',
+          pid: this.pid,
+          platform: 'win32',
+          dataDir: '/tmp/engine-data',
+          instanceId: 'fixture-instance',
+        })
+        return
+      case 'status.get':
+        this.respond(request.id, this.options.status?.() ?? this.defaultStatus())
+        return
+      case 'config.get':
+        this.respond(request.id, { ...this.config, backend_token: '******' })
+        return
+      case 'config.set': {
+        const patch = params['patch']
+        if (typeof patch !== 'object' || patch === null || Array.isArray(patch)) {
+          this.error(request.id, 'invalid_params', '配置补丁格式不正确')
+          return
+        }
+        this.config = { ...this.config, ...(patch as Record<string, unknown>) }
+        this.respond(request.id, { success: true, config: { ...this.config, backend_token: '******' } })
+        return
+      }
+      case 'sensor.start':
+      case 'sensor.stop':
+      case 'sensor.restart':
+        this.respond(request.id, { running: true })
+        return
+      case 'sensor.test_login':
+        this.respond(
+          request.id,
+          this.options.testLogin ?? {
+            success: true,
+            logged_in: true,
+            auth_error: '',
+            message: '登录成功',
+          },
+        )
+        return
+      case 'auth.token':
+        this.respond(request.id, {
+          token: this.options.authToken ?? 'fixture-backend-token',
+          expires_in: this.options.authExpiresIn ?? 3600,
+        })
+        return
+      case 'logs.tail':
+        this.respond(request.id, { ok: true, path: '/tmp/pc-sensor.log', lines: [] })
+        return
+      case 'preview.status':
+        this.respond(request.id, this.previewStatus())
+        return
+      case 'preview.config.set': {
+        const patch = params['patch']
+        if (typeof patch === 'object' && patch !== null && !Array.isArray(patch)) {
+          const record = patch as Record<string, unknown>
+          if (typeof record['enabled'] === 'boolean') this.previewEnabled = record['enabled']
+          if (typeof record['interval_seconds'] === 'number') {
+            this.previewIntervalSeconds = record['interval_seconds']
+          }
+          const sources = record['sources']
+          if (typeof sources === 'object' && sources !== null && !Array.isArray(sources)) {
+            for (const [key, enabled] of Object.entries(sources as Record<string, unknown>)) {
+              if (typeof enabled === 'boolean') this.previewSources[key] = enabled
+            }
+          }
+        }
+        this.respond(request.id, { success: true, status: this.previewStatus() })
+        return
+      }
+      case 'preview.frames':
+        this.respond(request.id, { ok: true, total: 1, frames: [ENGINE_FRAME] })
+        return
+      case 'preview.frame_image':
+        if (params['id'] === 'f1') {
+          this.respond(request.id, {
+            id: 'f1',
+            mime: 'image/jpeg',
+            base64: 'AAAA',
+          })
+        } else {
+          this.error(request.id, 'invalid_params', '帧不存在')
+        }
+        return
+      case 'preview.apps':
+        this.respond(request.id, {
+          ok: true,
+          available: true,
+          current: { process: 'chrome.exe', title: '页面', seconds: 12 },
+          events: [{ ts: '2026-11-18T12:00:00+08:00', process: 'chrome.exe', title: '页面', seconds: 120 }],
+          today: [{ process: 'chrome.exe', title: '页面', seconds: 3600, share: 0.62 }],
+          total_seconds: 5800,
+        })
+        return
+      case 'preview.clipboard':
+        this.respond(request.id, {
+          ok: true,
+          available: true,
+          enabled: false,
+          items: [{ id: 'c1', ts: '2026-11-18T12:00:00+08:00', chars: 120, truncated: false, text: '剪贴板内容' }],
+        })
+        return
+      case 'preview.activity':
+        this.respond(request.id, {
+          ok: true,
+          available: true,
+          idle_seconds: 12,
+          minutes: [{ minute: '12:28', active_seconds: 42 }],
+        })
+        return
+      case 'shutdown':
+        this.shutdownRequested = true
+        this.respond(request.id, { success: true })
+        if (this.options.respondShutdown !== false) {
+          setTimeout(() => {
+            this.exit(0)
+          }, 10)
+        }
+        return
+      default:
+        this.error(request.id, 'unknown_method', `未知方法：${request.method}`)
+    }
+  }
+
+  private defaultStatus(): Record<string, unknown> {
+    return {
+      running: true,
+      enabled: this.config['enabled'] === true,
+      logged_in: true,
+      auth_error: '',
+      window: true,
+      idle: false,
+      last_events: [{ t_iso: '2026-11-18T12:00:00+08:00' }],
+      queue_size: 2,
+      current_endpoint: 'https://server.test:8768',
+      pid: this.pid,
+      data_dir: '/tmp/engine-data',
+      instance_id: 'fixture-instance',
+      version: '2.1.0',
+    }
+  }
+}
+
+interface SpawnCall {
+  readonly command: string
+  readonly args: readonly string[]
+  readonly options: unknown
+}
+
+interface Harness {
+  readonly children: FakeChild[]
+  readonly spawnCalls: SpawnCall[]
+  readonly spawnFn: typeof import('node:child_process').spawn
+}
+
+function createHarness(engine: FakeEngineOptions = {}): Harness {
+  const children: FakeChild[] = []
+  const spawnCalls: SpawnCall[] = []
+  const spawnFn = ((
+    command: string,
+    args: readonly string[],
+    options: unknown,
+  ): FakeChild => {
+    const child = new FakeChild(engine)
+    children.push(child)
+    spawnCalls.push({ command, args, options })
+    return child
+  }) as unknown as typeof import('node:child_process').spawn
+
+  return { children, spawnCalls, spawnFn }
+}
+
+function createPaths(root: string, options: { runtime?: boolean } = {}): SensorPaths {
   const runtimeDir = join(root, 'runtime')
   const appDir = join(root, 'app')
   const dataDir = join(root, 'data')
+  mkdirSync(dataDir, { recursive: true })
+  if (options.runtime !== false) {
+    mkdirSync(runtimeDir, { recursive: true })
+    mkdirSync(appDir, { recursive: true })
+    writeFileSync(join(runtimeDir, 'python.exe'), '#!/bin/sh\n', 'utf8')
+    writeFileSync(join(appDir, 'pc_sensor_app.py'), '# fixture\n', 'utf8')
+  }
   return {
     rootDir: root,
     candidateRoots: [root],
@@ -56,51 +385,38 @@ function createPaths(root: string): SensorPaths {
   }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-async function loadFakeSensor(): Promise<StartFakeSensor> {
-  const module: unknown = await import('../../e2e/fixtures/fake-sensor.mjs')
-  if (!isRecord(module) || typeof module['startFakeSensor'] !== 'function') {
-    throw new Error('fake sensor fixture is unavailable')
-  }
-  return module['startFakeSensor'] as StartFakeSensor
+const silentLogger: SensorSupervisorLogger = {
+  info: (): void => undefined,
+  warn: (): void => undefined,
+  error: (): void => undefined,
 }
 
 function createSupervisor(
   paths: SensorPaths,
-  options: {
-    readonly fake?: FakeSensor
-    readonly instanceId?: string
-    readonly getServerUrl?: () => string
-    readonly getTransport?: SensorSupervisorOptions['getTransport']
-    readonly getTlsPolicy?: SensorSupervisorOptions['getTlsPolicy']
-    readonly spawnFn?: SensorSupervisorOptions['spawnFn']
-    readonly onStatus?: (status: SensorStatus) => void
-    readonly logger?: SensorSupervisorOptions['logger']
-  } = {},
+  harness: Harness,
+  overrides: Partial<SensorSupervisorOptions> = {},
 ): SensorSupervisor {
   return new SensorSupervisor({
     paths,
     parentPid: 4321,
-    spawnFn:
-      options.spawnFn ??
-      (() => {
-        throw new Error('spawn must not be called in this test')
-      }),
-    fakeSensorUrl: options.fake?.baseUrl,
-    fakeSensorToken: options.fake?.token,
-    fakeSensorInstanceId: options.instanceId,
-    getServerUrl: options.getServerUrl ?? (() => 'https://server.test:8768'),
-    getTransport: options.getTransport,
-    getTlsPolicy: options.getTlsPolicy,
-    onStatus: options.onStatus,
-    logger: options.logger,
+    spawnFn: harness.spawnFn,
+    getServerUrl: () => 'https://server.test:8768',
+    logger: silentLogger,
+    ...overrides,
   })
 }
 
-describe('SensorSupervisor', () => {
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function flush(ms = 5): Promise<void> {
+  return new Promise<void>((resolve) => {
+    setTimeout(resolve, ms)
+  })
+}
+
+describe('SensorSupervisor (stdio JSON-RPC)', () => {
   let directory = ''
   let paths: SensorPaths
 
@@ -113,297 +429,262 @@ describe('SensorSupervisor', () => {
     rmSync(directory, { recursive: true, force: true })
   })
 
-  it('adopts a running fake sensor, reports status, and shuts it down', async () => {
-    const startFakeSensor = await loadFakeSensor()
-    const fake = await startFakeSensor({
-      token: 'fixture-token',
-      instanceId: 'fixture-instance',
-    })
-    let spawnCalled = false
-    const supervisor = createSupervisor(paths, {
-      fake,
-      instanceId: 'fixture-instance',
-      spawnFn: () => {
-        spawnCalled = true
-        throw new Error('spawn must not be called when adopting')
-      },
-    })
-
-    try {
-      await supervisor.start()
-
-      expect(spawnCalled).toBe(false)
-      expect(supervisor.isAdopted()).toBe(true)
-      expect(supervisor.getBaseUrl()).toBe(fake.baseUrl)
-
-      const status = await supervisor.getStatus()
-      expect(status.state).toBe('external')
-      expect(status.running).toBe(true)
-      expect(status.enabled).toBe(true)
-      expect(status.port).toBe(fake.port)
-      expect(status.panelUrl).toBe(`${fake.baseUrl}/pc-config`)
-      expect(status.logPath).toBe(paths.logPath)
-      expect(status.instanceId).toBe('fixture-instance')
-    } finally {
-      await supervisor.stop()
-      expect(fake.stopped).toBe(true)
-      await fake.close()
-    }
-  })
-
-  it('returns the backend auth token with the agent token', async () => {
-    const startFakeSensor = await loadFakeSensor()
-    const fake = await startFakeSensor({
-      token: 'fixture-token',
-      backendToken: 'fixture-backend-token',
-      instanceId: 'fixture-instance',
-    })
-    const logLines: string[] = []
-    const supervisor = createSupervisor(paths, {
-      fake,
-      instanceId: 'fixture-instance',
-      logger: {
-        info: (message, fields) => logLines.push(`${message} ${JSON.stringify(fields ?? {})}`),
-        warn: (message, fields) => logLines.push(`${message} ${JSON.stringify(fields ?? {})}`),
-        error: (message, fields) => logLines.push(`${message} ${JSON.stringify(fields ?? {})}`),
-      },
-    })
-
-    try {
-      await supervisor.start()
-
-      const auth = await supervisor.getAuthToken()
-      expect(auth).toEqual({ token: 'fixture-backend-token', expiresIn: 3600 })
-
-      const request = fake.requests.find(
-        (item) => item.method === 'GET' && item.url === '/pc-sensor/auth-token',
-      )
-      expect(request).toBeDefined()
-      expect(request?.headers['authorization']).toBe('Bearer fixture-token')
-      expect(logLines.join('\n')).not.toContain('fixture-backend-token')
-    } finally {
-      await supervisor.stop()
-      await fake.close()
-    }
-  })
-
-  it('returns null from getAuthToken when the sensor has no backend token', async () => {
-    const startFakeSensor = await loadFakeSensor()
-    const fake = await startFakeSensor({
-      token: 'fixture-token',
-      backendToken: '',
-      instanceId: 'fixture-instance',
-    })
-    const supervisor = createSupervisor(paths, {
-      fake,
-      instanceId: 'fixture-instance',
-    })
-
-    try {
-      await supervisor.start()
-      expect(await supervisor.getAuthToken()).toBeNull()
-    } finally {
-      await supervisor.stop()
-      await fake.close()
-    }
-  })
-
-  it('returns null from getAuthToken after the supervisor stops', async () => {
-    const startFakeSensor = await loadFakeSensor()
-    const fake = await startFakeSensor({
-      token: 'fixture-token',
-      backendToken: 'fixture-backend-token',
-      instanceId: 'fixture-instance',
-    })
-    const supervisor = createSupervisor(paths, {
-      fake,
-      instanceId: 'fixture-instance',
+  it('spawns the engine with --stdio and reports the ready state', async () => {
+    const harness = createHarness()
+    const statuses: SensorStatus[] = []
+    const supervisor = createSupervisor(paths, harness, {
+      onStatus: (status) => statuses.push(status),
     })
 
     await supervisor.start()
-    expect(await supervisor.getAuthToken()).not.toBeNull()
+
+    expect(harness.spawnCalls).toHaveLength(1)
+    const spawnCall = harness.spawnCalls[0]
+    expect(spawnCall?.command).toBe(paths.pythonExe)
+    expect(spawnCall?.args).toEqual([
+      paths.appScript,
+      '--stdio',
+      '--data-dir',
+      paths.dataDir,
+      '--parent-pid',
+      '4321',
+    ])
+    expect(spawnCall?.options).toEqual({
+      cwd: paths.appDir,
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+
+    const status = await supervisor.getStatus()
+    expect(status.state).toBe('running')
+    expect(status.running).toBe(true)
+    expect(status.enabled).toBe(true)
+    expect(status.loggedIn).toBe(true)
+    expect(status.instanceId).toBe('fixture-instance')
+    expect(status.pid).toBe(9876)
+    expect(status.queueSize).toBe(2)
+    expect(status.lastEventAt).toBe('2026-11-18T12:00:00+08:00')
+    expect(status.logPath).toBe(paths.logPath)
+    expect(statuses.some((item) => item.state === 'running')).toBe(true)
+
+    await supervisor.stop()
+  })
+
+  it('writes an agent config that only keeps instance_id', async () => {
+    writeFileSync(
+      paths.agentConfigPath,
+      JSON.stringify({
+        instance_id: 'legacy-instance',
+        server_host: '127.0.0.1',
+        server_port: 18888,
+        agent_token: 'legacy-token',
+      }),
+      'utf8',
+    )
+    const harness = createHarness()
+    const supervisor = createSupervisor(paths, harness)
+
+    await supervisor.start()
+    const stored = readJsonFile<unknown>(paths.agentConfigPath)
+    expect(isRecord(stored)).toBe(true)
+    if (isRecord(stored)) {
+      expect(stored['instance_id']).toBe('legacy-instance')
+      expect('server_host' in stored).toBe(false)
+      expect('server_port' in stored).toBe(false)
+      expect('agent_token' in stored).toBe(false)
+    }
+
+    await supervisor.stop()
+  })
+
+  it('broadcasts status events pushed by the engine', async () => {
+    const harness = createHarness()
+    const statuses: SensorStatus[] = []
+    const supervisor = createSupervisor(paths, harness, {
+      onStatus: (status) => statuses.push(status),
+    })
+    await supervisor.start()
+    harness.children[0]?.sendEvent('status', {
+      running: true,
+      enabled: false,
+      logged_in: false,
+      queue_size: 9,
+      auth_error: '用户名或密码错误',
+    })
+    await flush()
+
+    const last = statuses.at(-1)
+    expect(last?.state).toBe('running')
+    expect(last?.enabled).toBe(false)
+    expect(last?.loggedIn).toBe(false)
+    expect(last?.queueSize).toBe(9)
+    expect(last?.authError).toBe('用户名或密码错误')
+
+    await supervisor.stop()
+  })
+
+  it('returns the backend token from auth.token and never logs it', async () => {
+    const harness = createHarness({ authToken: 'fixture-backend-token' })
+    const logLines: string[] = []
+    const supervisor = createSupervisor(paths, harness, {
+      logger: {
+        info: (message) => logLines.push(message),
+        warn: (message) => logLines.push(message),
+        error: (message) => logLines.push(message),
+      },
+    })
+    await supervisor.start()
+
+    const auth = await supervisor.getAuthToken()
+    expect(auth).toEqual({ token: 'fixture-backend-token', expiresIn: 3600 })
+    expect(logLines.join('\n')).not.toContain('fixture-backend-token')
 
     await supervisor.stop()
     expect(await supervisor.getAuthToken()).toBeNull()
-    await fake.close()
   })
 
-  it('clears local state and stays reusable after resetLocalState', async () => {
-    const startFakeSensor = await loadFakeSensor()
-    const fake = await startFakeSensor({
-      token: 'fixture-token',
-      instanceId: 'fixture-instance',
+  it('returns null from getAuthToken when the engine reports an empty token', async () => {
+    const harness = createHarness({ authToken: '', authExpiresIn: null })
+    const supervisor = createSupervisor(paths, harness)
+    await supervisor.start()
+
+    expect(await supervisor.getAuthToken()).toBeNull()
+    await supervisor.stop()
+  })
+
+  it('reads the config view from config.get with a masked backend token', async () => {
+    const harness = createHarness({ config: { idle_threshold: 600, backend_token: 'secret' } })
+    const supervisor = createSupervisor(paths, harness)
+    await supervisor.start()
+
+    const view = await supervisor.getConfigView()
+    expect(view.idleThreshold).toBe(600)
+    expect(view.hasBackendToken).toBe(true)
+    expect(view.serverUrl).toBe('')
+
+    await supervisor.stop()
+  })
+
+  it('writes the collection config and sends config.set without persisting the password', async () => {
+    const harness = createHarness()
+    const supervisor = createSupervisor(paths, harness)
+    await supervisor.start()
+
+    const view = await supervisor.applyConfig({
+      enabled: true,
+      agentName: '测试电脑',
+      username: 'axeuh',
+      rememberPassword: true,
+      password: 'plain-password',
+      backendToken: 'backend-token',
+      idleThreshold: 120,
     })
-    const emitted: SensorStatus[] = []
-    const supervisor = createSupervisor(paths, {
-      fake,
-      instanceId: 'fixture-instance',
-      onStatus: (status) => {
-        emitted.push(status)
-      },
+
+    const configSets = harness.children[0]?.requests.filter(
+      (request) => request.method === 'config.set',
+    )
+    expect(configSets).toHaveLength(1)
+    const patch = configSets?.[0]?.params['patch']
+    expect(patch).toMatchObject({
+      enabled: true,
+      server_url: 'https://server.test:8768',
+      agent_name: '测试电脑',
+      username: 'axeuh',
+      remember_password: true,
+      password: 'plain-password',
+      backend_token: 'backend-token',
+      idle_threshold: 120,
     })
 
-    try {
-      await supervisor.start()
-      expect(supervisor.getToken()).toBe('fixture-token')
-      expect((await supervisor.getStatus()).instanceId).toBe('fixture-instance')
+    expect(JSON.stringify(view)).not.toContain('plain-password')
+    expect(view.hasBackendToken).toBe(true)
 
-      supervisor.resetLocalState()
-
-      expect(supervisor.getToken()).toBe('')
-      expect(await supervisor.getAuthToken()).toBeNull()
-      const status = await supervisor.getStatus()
-      expect(status.state).toBe('stopped')
-      expect(status.running).toBe(false)
-      expect(status.enabled).toBe(false)
-      expect(status.instanceId).toBeUndefined()
-      expect(status.lastError).toBeUndefined()
-      expect(status.panelUrl).toBe('http://127.0.0.1:18888/pc-config')
-      expect(emitted.some((item) => item.state === 'stopped')).toBe(true)
-
-      await supervisor.start()
-      const resumed = await supervisor.getStatus()
-      expect(resumed.state).toBe('external')
-      expect(supervisor.getToken()).toBe('fixture-token')
-    } finally {
-      await supervisor.stop()
-      await fake.close()
+    const fileText = readFileSync(paths.collectionConfigPath, 'utf8')
+    expect(fileText).not.toContain('plain-password')
+    const stored = readJsonFile<unknown>(paths.collectionConfigPath)
+    expect(isRecord(stored)).toBe(true)
+    if (isRecord(stored)) {
+      expect('password' in stored).toBe(false)
+      expect('password_enc' in stored).toBe(false)
+      expect(stored['backend_token']).toBe('backend-token')
+      expect(stored['idle_threshold']).toBe(120)
     }
+
+    await supervisor.stop()
   })
 
-  it('marks an adopted sensor as crashed after it disappears', async () => {
-    const startFakeSensor = await loadFakeSensor()
-    const fake = await startFakeSensor({
-      token: 'fixture-token',
-      instanceId: 'fixture-instance',
+  it('keeps ssl_verify true when a CA bundle exists', async () => {
+    writeFileSync(
+      paths.caBundlePath,
+      ['-----BEGIN CERTIFICATE-----', 'fixture', ''].join('\n'),
+      'utf8',
+    )
+    const harness = createHarness()
+    const supervisor = createSupervisor(paths, harness)
+    await supervisor.start()
+
+    const view = await supervisor.applyConfig({ enabled: true, sslVerify: false })
+    expect(view.sslVerify).toBe(true)
+    expect(view.sslCaFile).toBe(paths.caBundlePath)
+
+    const patch = harness.children[0]?.requests
+      .filter((request) => request.method === 'config.set')
+      .at(-1)?.params['patch']
+    expect(patch).toMatchObject({ ssl_verify: true, ssl_ca_file: paths.caBundlePath })
+
+    await supervisor.stop()
+  })
+
+  it('sends the network candidates and the layer TLS policy through config.set', async () => {
+    const harness = createHarness()
+    const supervisor = createSupervisor(paths, harness, {
+      getTlsPolicy: () => ({ mode: 'insecure' }),
     })
-    const emitted: SensorStatus[] = []
-    const supervisor = createSupervisor(paths, {
-      fake,
-      instanceId: 'fixture-instance',
-      onStatus: (status) => {
-        emitted.push(status)
-      },
+    await supervisor.start()
+
+    const view = await supervisor.applyNetworkConfig({
+      mode: 'auto',
+      endpointCandidates: [
+        { name: 'home', url: 'https://home.example:8768', priority: 1 },
+      ],
+      currentEndpoint: 'home',
     })
 
-    try {
-      await supervisor.start()
-      expect(supervisor.isAdopted()).toBe(true)
+    expect(view.serverUrl).toBe('https://home.example:8768')
+    const patch = harness.children[0]?.requests
+      .filter((request) => request.method === 'config.set')
+      .at(-1)?.params['patch']
+    expect(patch).toMatchObject({
+      endpoint_candidates: [
+        { name: 'home', url: 'https://home.example:8768', priority: 1 },
+      ],
+      server_url: 'https://home.example:8768',
+      ssl_verify: false,
+      ssl_ca_file: '',
+    })
 
-      await fake.close()
-
-      const status = await supervisor.getStatus()
-      expect(status.state).toBe('crashed')
-      expect(status.running).toBe(false)
-      expect(status.lastError).toContain('失联')
-
-      const crashed = emitted.filter((item) => item.state === 'crashed')
-      expect(crashed.length).toBeGreaterThan(0)
-      expect(crashed[crashed.length - 1]?.running).toBe(false)
-    } finally {
-      supervisor.dispose()
+    const stored = readJsonFile<unknown>(paths.collectionConfigPath)
+    expect(isRecord(stored)).toBe(true)
+    if (isRecord(stored)) {
+      expect(stored['server_url']).toBe('https://home.example:8768')
+      expect(stored['ssl_verify']).toBe(false)
     }
+
+    await supervisor.stop()
   })
 
-  it('applies a password through the sensor API without writing it to disk', async () => {
-    const startFakeSensor = await loadFakeSensor()
-    const fake = await startFakeSensor({
-      token: 'fixture-token',
-      instanceId: 'fixture-instance',
-    })
-    const supervisor = createSupervisor(paths, {
-      fake,
-      instanceId: 'fixture-instance',
-    })
-
-    try {
-      await supervisor.start()
-      const view = await supervisor.applyConfig({
-        enabled: true,
-        agentName: '测试电脑',
-        username: 'axeuh',
-        rememberPassword: true,
-        password: 'plain-password',
-        backendToken: 'backend-token',
-      })
-
-      const post = fake.requests.filter(
-        (request) => request.method === 'POST' && request.url === '/pc-sensor/config',
-      )
-      expect(post).toHaveLength(1)
-      const body = post[0]?.body
-      expect(body).not.toBeNull()
-      const patch: unknown = body === null || body === undefined ? undefined : JSON.parse(body)
-      expect(patch).toMatchObject({
-        enabled: true,
-        server_url: 'https://server.test:8768',
-        agent_name: '测试电脑',
-        username: 'axeuh',
-        remember_password: true,
-        password: 'plain-password',
-        backend_token: 'backend-token',
-      })
-
-      expect(JSON.stringify(view)).not.toContain('plain-password')
-      expect(view.hasStoredPassword).toBe(false)
-      expect(view.hasBackendToken).toBe(true)
-
-      const fileText = readFileSync(paths.collectionConfigPath, 'utf8')
-      expect(fileText).not.toContain('plain-password')
-      const stored = readJsonFile<unknown>(paths.collectionConfigPath)
-      expect(isRecord(stored)).toBe(true)
-      if (isRecord(stored)) {
-        expect('password' in stored).toBe(false)
-        expect('password_enc' in stored).toBe(false)
-        expect(stored['backend_token']).toBe('backend-token')
-      }
-    } finally {
-      await supervisor.stop()
-      await fake.close()
-    }
-  })
-
-  it('enters conflict when the port is owned by another sensor instance', async () => {
-    const startFakeSensor = await loadFakeSensor()
-    const fake = await startFakeSensor({
-      token: 'fixture-token',
-      instanceId: 'other-instance',
-      agentId: 'other-agent',
-      agentName: 'Other PC',
-    })
+  it('reports a missing runtime without spawning and keeps the runtime error', async () => {
+    const missingPaths = createPaths(join(directory, 'missing'), { runtime: false })
     let spawnCalled = false
-    const supervisor = createSupervisor(paths, {
-      fake,
-      instanceId: 'mine-instance',
-      spawnFn: () => {
-        spawnCalled = true
-        throw new Error('spawn must not be called on conflict')
-      },
-    })
-
-    try {
-      await supervisor.start()
-
-      expect(spawnCalled).toBe(false)
-      expect(supervisor.isAdopted()).toBe(false)
-      const status = await supervisor.getStatus()
-      expect(status.state).toBe('conflict')
-      expect(status.running).toBe(false)
-      expect(status.lastError).toContain('other-agent')
-      expect(status.lastError).toContain('other-instance')
-    } finally {
-      await fake.close()
-      supervisor.dispose()
-    }
-  })
-
-  it('reports a missing runtime without spawning', async () => {
-    let spawnCalled = false
-    const supervisor = createSupervisor(paths, {
+    const supervisor = new SensorSupervisor({
+      paths: missingPaths,
+      parentPid: 4321,
       spawnFn: () => {
         spawnCalled = true
         throw new Error('spawn must not be called without a runtime')
       },
+      getServerUrl: () => 'https://server.test:8768',
+      logger: silentLogger,
     })
 
     await supervisor.start()
@@ -412,25 +693,8 @@ describe('SensorSupervisor', () => {
     expect(spawnCalled).toBe(false)
     expect(status.state).toBe('runtime-missing')
     expect(status.running).toBe(false)
-    expect(status.lastError).toContain(paths.pythonExe)
-    expect(status.lastError).toContain(paths.appScript)
+    expect(status.lastError).toContain(missingPaths.pythonExe)
     expect(status.lastError).toContain('杀毒软件')
-    expect(status.lastError).toContain('已检查')
-    for (const candidate of paths.candidateRoots) {
-      expect(status.lastError).toContain(candidate)
-    }
-    expect(status.panelUrl).toBe('http://127.0.0.1:18888/pc-config')
-    supervisor.dispose()
-  })
-
-  it('writes the collection config before reporting a missing runtime', async () => {
-    let spawnCalled = false
-    const supervisor = createSupervisor(paths, {
-      spawnFn: () => {
-        spawnCalled = true
-        throw new Error('spawn must not be called without a runtime')
-      },
-    })
 
     let caught: unknown
     try {
@@ -438,433 +702,157 @@ describe('SensorSupervisor', () => {
     } catch (error) {
       caught = error
     }
-
-    expect(spawnCalled).toBe(false)
     expect(caught).toBeInstanceOf(SensorRuntimeMissingError)
     if (!(caught instanceof SensorRuntimeMissingError)) {
       throw new Error('expected SensorRuntimeMissingError')
     }
     expect(caught.code).toBe('RUNTIME_MISSING')
-    expect(caught.message).toContain('杀毒软件')
-    expect(caught.message).toContain(paths.candidateRoots[0])
 
-    const stored = readJsonFile<unknown>(paths.collectionConfigPath)
+    // 配置先落盘再报缺运行时
+    const stored = readJsonFile<unknown>(missingPaths.collectionConfigPath)
     expect(isRecord(stored)).toBe(true)
     if (isRecord(stored)) {
       expect(stored['idle_threshold']).toBe(120)
       expect(stored['server_url']).toBe('https://server.test:8768')
     }
-    supervisor.dispose()
+
+    await supervisor.dispose()
   })
 
-  it('keeps ssl_verify true when applying a CA bundle', async () => {
-    const startFakeSensor = await loadFakeSensor()
-    const fake = await startFakeSensor({
-      token: 'fixture-token',
-      instanceId: 'fixture-instance',
-    })
-    writeFileSync(
-      paths.caBundlePath,
-      ['-----BEGIN CERTIFICATE-----', 'fixture', ''].join('\n'),
-      'utf8',
-    )
-    const supervisor = createSupervisor(paths, {
-      fake,
-      instanceId: 'fixture-instance',
+  it('marks crashed when the engine never sends ready', async () => {
+    const harness = createHarness({ autoReady: false })
+    const statuses: SensorStatus[] = []
+    const supervisor = createSupervisor(paths, harness, {
+      startTimeoutMs: 30,
+      onStatus: (status) => statuses.push(status),
     })
 
-    try {
-      await supervisor.start()
-      const view = await supervisor.applyConfig({
-        enabled: true,
-        sslVerify: false,
-        sslCaFile: paths.caBundlePath,
-      })
+    await supervisor.start()
 
-      expect(view.sslVerify).toBe(true)
-      expect(view.sslCaFile).toBe(paths.caBundlePath)
-      const stored = readJsonFile<unknown>(paths.collectionConfigPath)
-      expect(isRecord(stored)).toBe(true)
-      if (isRecord(stored)) {
-        expect(stored['ssl_verify']).toBe(true)
-        expect(stored['ssl_ca_file']).toBe(paths.caBundlePath)
-      }
-    } finally {
-      await supervisor.stop()
-      await fake.close()
-    }
+    const status = await supervisor.getStatus()
+    expect(status.state).toBe('crashed')
+    expect(status.lastError).toContain('未就绪')
+    expect(statuses.some((item) => item.state === 'crashed')).toBe(true)
+    expect(harness.children[0]?.killed).toBe(true)
+
+    await supervisor.dispose()
   })
 
-  it('posts the CA bundle path when a CA file exists but the patch omits it', async () => {
-    const startFakeSensor = await loadFakeSensor()
-    const fake = await startFakeSensor({
-      token: 'fixture-token',
-      instanceId: 'fixture-instance',
+  it('marks crashed when the child exits and stops the automatic restart on dispose', async () => {
+    const harness = createHarness()
+    const statuses: SensorStatus[] = []
+    const supervisor = createSupervisor(paths, harness, {
+      onStatus: (status) => statuses.push(status),
     })
-    writeFileSync(
-      paths.caBundlePath,
-      ['-----BEGIN CERTIFICATE-----', 'fixture', ''].join('\n'),
-      'utf8',
-    )
-    const supervisor = createSupervisor(paths, {
-      fake,
-      instanceId: 'fixture-instance',
-    })
+    await supervisor.start()
 
-    try {
-      await supervisor.start()
-      const view = await supervisor.applyConfig({ enabled: true, sslVerify: true })
+    harness.children[0]?.exit(1)
+    await flush()
 
-      expect(view.sslVerify).toBe(true)
-      expect(view.sslCaFile).toBe(paths.caBundlePath)
+    const status = await supervisor.getStatus()
+    expect(status.state).toBe('crashed')
+    expect(status.running).toBe(false)
+    expect(status.lastError).toContain('退出')
+    expect(statuses.some((item) => item.state === 'crashed')).toBe(true)
 
-      const post = fake.requests.filter(
-        (request) => request.method === 'POST' && request.url === '/pc-sensor/config',
-      )
-      expect(post).toHaveLength(1)
-      const body = post[0]?.body
-      expect(body).not.toBeNull()
-      const patch: unknown = body === null || body === undefined ? undefined : JSON.parse(body)
-      expect(patch).toMatchObject({
-        ssl_verify: true,
-        ssl_ca_file: paths.caBundlePath,
-      })
-      expect(fake.config['ssl_verify']).toBe(true)
-      expect(fake.config['ssl_ca_file']).toBe(paths.caBundlePath)
-
-      const stored = readJsonFile<unknown>(paths.collectionConfigPath)
-      expect(isRecord(stored)).toBe(true)
-      if (isRecord(stored)) {
-        expect(stored['ssl_verify']).toBe(true)
-        expect(stored['ssl_ca_file']).toBe(paths.caBundlePath)
-      }
-    } finally {
-      await supervisor.stop()
-      await fake.close()
-    }
+    await supervisor.dispose()
   })
 
-  it('keeps the manually selected endpoint when applying sensor settings', async () => {
-    const startFakeSensor = await loadFakeSensor()
-    const fake = await startFakeSensor({
-      token: 'fixture-token',
-      instanceId: 'fixture-instance',
-    })
-    const supervisor = createSupervisor(paths, {
-      fake,
-      instanceId: 'fixture-instance',
-      getTransport: () => ({
-        mode: 'frp',
-        endpointCandidates: [
-          { name: 'ipv6', url: 'https://ipv6.example:8443', priority: 10 },
-          { name: 'frp', url: 'https://frp.example:8443', priority: 90 },
-        ],
-        currentEndpoint: 'frp',
-      }),
-    })
+  it('sends shutdown and stops cleanly', async () => {
+    const harness = createHarness()
+    const supervisor = createSupervisor(paths, harness)
+    await supervisor.start()
 
-    try {
-      await supervisor.start()
-      await supervisor.applyConfig({ idleThreshold: 120 })
+    await supervisor.stop()
 
-      const post = fake.requests.filter(
-        (request) => request.method === 'POST' && request.url === '/pc-sensor/config',
-      )
-      expect(post).toHaveLength(1)
-      const body = post[0]?.body
-      expect(body).not.toBeNull()
-      const patch: unknown = body === null || body === undefined ? undefined : JSON.parse(body)
-      expect(patch).toMatchObject({
-        idle_threshold: 120,
-        server_url: 'https://frp.example:8443',
-      })
-    } finally {
-      await supervisor.stop()
-      await fake.close()
-    }
+    expect(harness.children[0]?.shutdownRequested).toBe(true)
+    expect((await supervisor.getStatus()).state).toBe('stopped')
   })
 
-  it('synchronizes transport candidates and the selected endpoint to the sensor', async () => {
-    const startFakeSensor = await loadFakeSensor()
-    const fake = await startFakeSensor({
-      token: 'fixture-token',
-      instanceId: 'fixture-instance',
-    })
-    const supervisor = createSupervisor(paths, {
-      fake,
-      instanceId: 'fixture-instance',
-    })
-    const transport = {
-      mode: 'frp' as const,
-      endpointCandidates: [
-        { name: 'ipv6', url: 'https://ipv6.example:8443', priority: 10 },
-        { name: 'frp', url: 'https://frp.example:8443', priority: 90 },
-      ],
-      currentEndpoint: 'frp',
-    }
+  it('restarts the engine with a fresh child process', async () => {
+    const harness = createHarness()
+    const supervisor = createSupervisor(paths, harness)
+    await supervisor.start()
 
-    try {
-      await supervisor.start()
-      const view = await supervisor.applyNetworkConfig(transport)
+    await supervisor.restart()
 
-      expect(view.serverUrl).toBe('https://frp.example:8443')
-      const post = fake.requests.filter(
-        (request) => request.method === 'POST' && request.url === '/pc-sensor/config',
-      )
-      expect(post).toHaveLength(1)
-      const body = post[0]?.body
-      expect(body).not.toBeNull()
-      const patch: unknown = body === null || body === undefined ? undefined : JSON.parse(body)
-      expect(patch).toEqual({
-        endpoint_candidates: [
-          { name: 'ipv6', url: 'https://ipv6.example:8443', priority: 10 },
-          { name: 'frp', url: 'https://frp.example:8443', priority: 90 },
-        ],
-        server_url: 'https://frp.example:8443',
-      })
+    expect(harness.spawnCalls).toHaveLength(2)
+    expect(harness.children[0]?.shutdownRequested).toBe(true)
+    expect((await supervisor.getStatus()).state).toBe('running')
 
-      const stored = readJsonFile<unknown>(paths.collectionConfigPath)
-      expect(isRecord(stored)).toBe(true)
-      if (isRecord(stored)) {
-        expect(stored['server_url']).toBe('https://frp.example:8443')
-        expect(stored['endpoint_candidates']).toEqual([
-          { name: 'ipv6', url: 'https://ipv6.example:8443', priority: 10 },
-          { name: 'frp', url: 'https://frp.example:8443', priority: 90 },
-        ])
-      }
-    } finally {
-      await supervisor.stop()
-      await fake.close()
-    }
+    await supervisor.stop()
   })
 
-  it('syncs the active layer TLS policy to the sensor', async () => {
-    const startFakeSensor = await loadFakeSensor()
-    const fake = await startFakeSensor({
-      token: 'fixture-token',
-      instanceId: 'fixture-instance',
-    })
-    const supervisor = createSupervisor(paths, {
-      fake,
-      instanceId: 'fixture-instance',
-      getTlsPolicy: () => ({ mode: 'insecure' }),
-    })
+  it('kills the child when the engine ignores shutdown during dispose', async () => {
+    const harness = createHarness({ respondShutdown: false })
+    const supervisor = createSupervisor(paths, harness, { shutdownTimeoutMs: 30 })
+    await supervisor.start()
 
-    try {
-      await supervisor.start()
-      await supervisor.applyNetworkConfig({
-        mode: 'auto',
-        endpointCandidates: [
-          { name: 'home', url: 'https://home.example:8768', priority: 1 },
-        ],
-        currentEndpoint: 'home',
-      })
+    await supervisor.dispose()
 
-      const post = fake.requests.filter(
-        (request) => request.method === 'POST' && request.url === '/pc-sensor/config',
-      )
-      const body = post.at(-1)?.body
-      const patch: unknown = body === null || body === undefined ? undefined : JSON.parse(body)
-      expect(patch).toMatchObject({
-        endpoint_candidates: [
-          { name: 'home', url: 'https://home.example:8768', priority: 1 },
-        ],
-        server_url: 'https://home.example:8768',
-        ssl_verify: false,
-        ssl_ca_file: '',
-      })
-
-      const stored = readJsonFile<unknown>(paths.collectionConfigPath)
-      expect(isRecord(stored)).toBe(true)
-      if (isRecord(stored)) {
-        expect(stored['ssl_verify']).toBe(false)
-        expect(stored['ssl_ca_file']).toBe('')
-      }
-    } finally {
-      await supervisor.stop()
-      await fake.close()
-    }
+    expect(harness.children[0]?.killed).toBe(true)
+    expect((await supervisor.getStatus()).state).toBe('stopped')
   })
-
-  it('writes network settings locally before reporting a missing runtime', async () => {
-    const supervisor = createSupervisor(paths)
-
-    let caught: unknown
-    try {
-      await supervisor.applyNetworkConfig({
-        mode: 'auto',
-        endpointCandidates: [
-          { name: 'ipv6', url: 'https://ipv6.example:8443', priority: 10 },
-        ],
-        currentEndpoint: 'ipv6',
-      })
-    } catch (error) {
-      caught = error
-    }
-
-    expect(caught).toBeInstanceOf(SensorRuntimeMissingError)
-    const stored = readJsonFile<unknown>(paths.collectionConfigPath)
-    expect(isRecord(stored)).toBe(true)
-    if (isRecord(stored)) {
-      expect(stored['server_url']).toBe('https://ipv6.example:8443')
-      expect(stored['endpoint_candidates']).toEqual([
-        { name: 'ipv6', url: 'https://ipv6.example:8443', priority: 10 },
-      ])
-    }
-    supervisor.dispose()
-  })
-})
-
-interface LoginFetchCall {
-  readonly url: string
-  readonly authorization: string | undefined
-}
-
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { 'Content-Type': 'application/json' },
-  })
-}
-
-describe('SensorSupervisor.testLogin', () => {
-  let directory = ''
-  let paths: SensorPaths
-
-  beforeEach(() => {
-    directory = mkdtempSync(join(tmpdir(), 'axeuh-sensor-test-login-'))
-    paths = createPaths(directory)
-  })
-
-  afterEach(() => {
-    rmSync(directory, { recursive: true, force: true })
-  })
-
-  function createLoginSupervisor(
-    fetchFn: typeof fetch,
-    fakeSensor = false,
-  ): SensorSupervisor {
-    return new SensorSupervisor({
-      paths,
-      parentPid: 4321,
-      spawnFn: () => {
-        throw new Error('spawn must not be called in this test')
-      },
-      fetchFn,
-      getServerUrl: () => 'https://server.test:8768',
-      fakeSensorUrl: fakeSensor ? 'http://127.0.0.1:19999' : undefined,
-      fakeSensorToken: fakeSensor ? 'agent-token' : undefined,
-      fakeSensorInstanceId: fakeSensor ? 'fixture-instance' : undefined,
-    })
-  }
-
-  function sensorBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-    return {
-      running: true,
-      enabled: true,
-      logged_in: false,
-      queue_size: 0,
-      auth_error: '',
-      instance_id: 'fixture-instance',
-      ...overrides,
-    }
-  }
 
   it('maps a failed test login and returns the refreshed status', async () => {
-    const calls: LoginFetchCall[] = []
-    const fetchFn = (async (input: string, init?: RequestInit): Promise<Response> => {
-      const url = String(input)
-      const headers = init?.headers as Record<string, string> | undefined
-      calls.push({ url, authorization: headers?.['Authorization'] })
-      if (url.endsWith('/health')) {
-        return jsonResponse({
-          status: 'ok',
-          agent_id: 'agent',
-          agent_name: 'PC',
-          pid: 1,
-          version: '1.0',
-        })
-      }
-      if (url.endsWith('/pc-sensor/status')) {
-        return jsonResponse(sensorBody({ auth_error: '用户名或密码错误' }))
-      }
-      if (url.endsWith('/pc-sensor/test-login')) {
-        return jsonResponse({
-          success: false,
-          logged_in: false,
-          auth_error: '用户名或密码错误',
-          message: '用户名或密码错误',
-        })
-      }
-      return jsonResponse({}, 404)
-    }) as unknown as typeof fetch
+    const harness = createHarness({
+      status: () => ({
+        running: true,
+        enabled: true,
+        logged_in: false,
+        auth_error: '用户名或密码错误',
+        queue_size: 0,
+        instance_id: 'fixture-instance',
+      }),
+      testLogin: {
+        success: false,
+        logged_in: false,
+        auth_error: '用户名或密码错误',
+        message: '用户名或密码错误',
+      },
+    })
+    const supervisor = createSupervisor(paths, harness)
+    await supervisor.start()
 
-    const supervisor = createLoginSupervisor(fetchFn, true)
-    try {
-      await supervisor.start()
-      const result = await supervisor.testLogin()
+    const result = await supervisor.testLogin()
 
-      expect(result.success).toBe(false)
-      expect(result.loggedIn).toBe(false)
-      expect(result.message).toBe('用户名或密码错误')
-      expect(result.authError).toBe('用户名或密码错误')
-      expect(result.status.authError).toBe('用户名或密码错误')
-      expect(result.status.loggedIn).toBe(false)
+    expect(result.success).toBe(false)
+    expect(result.loggedIn).toBe(false)
+    expect(result.message).toBe('用户名或密码错误')
+    expect(result.authError).toBe('用户名或密码错误')
+    expect(result.status.authError).toBe('用户名或密码错误')
+    expect(result.status.loggedIn).toBe(false)
+    expect(harness.children[0]?.countRequests('sensor.test_login')).toBe(1)
 
-      const loginCall = calls.find((call) => call.url.endsWith('/pc-sensor/test-login'))
-      expect(loginCall).toBeDefined()
-      expect(loginCall?.authorization).toBe('Bearer agent-token')
-    } finally {
-      supervisor.dispose()
-    }
+    await supervisor.stop()
   })
 
-  it('reports success with the refreshed status', async () => {
-    const fetchFn = (async (input: string): Promise<Response> => {
-      const url = String(input)
-      if (url.endsWith('/health')) {
-        return jsonResponse({
-          status: 'ok',
-          agent_id: 'agent',
-          agent_name: 'PC',
-          pid: 1,
-          version: '1.0',
-        })
-      }
-      if (url.endsWith('/pc-sensor/status')) {
-        return jsonResponse(sensorBody({ logged_in: true }))
-      }
-      if (url.endsWith('/pc-sensor/test-login')) {
-        return jsonResponse({
-          success: true,
-          logged_in: true,
-          auth_error: '',
-          message: '登录成功',
-        })
-      }
-      return jsonResponse({}, 404)
-    }) as unknown as typeof fetch
+  it('maps a successful test login', async () => {
+    const harness = createHarness()
+    const supervisor = createSupervisor(paths, harness)
+    await supervisor.start()
 
-    const supervisor = createLoginSupervisor(fetchFn, true)
-    try {
-      await supervisor.start()
-      const result = await supervisor.testLogin()
+    const result = await supervisor.testLogin()
 
-      expect(result.success).toBe(true)
-      expect(result.loggedIn).toBe(true)
-      expect(result.message).toBe('登录成功')
-      expect(result.authError).toBeUndefined()
-      expect(result.status.loggedIn).toBe(true)
-    } finally {
-      supervisor.dispose()
-    }
+    expect(result.success).toBe(true)
+    expect(result.loggedIn).toBe(true)
+    expect(result.message).toBe('登录成功')
+    expect(result.authError).toBeUndefined()
+
+    await supervisor.stop()
   })
 
   it('returns a failure instead of throwing when the sensor is not running', async () => {
-    const fetchFn = (async (): Promise<Response> => {
-      throw new Error('fetch must not be called')
-    }) as unknown as typeof fetch
-    const supervisor = createLoginSupervisor(fetchFn)
+    const missingPaths = createPaths(join(directory, 'missing'), { runtime: false })
+    const supervisor = new SensorSupervisor({
+      paths: missingPaths,
+      parentPid: 4321,
+      spawnFn: () => {
+        throw new Error('spawn must not be called')
+      },
+      getServerUrl: () => 'https://server.test:8768',
+      logger: silentLogger,
+    })
 
     await supervisor.start()
     const result = await supervisor.testLogin()
@@ -873,7 +861,118 @@ describe('SensorSupervisor.testLogin', () => {
     expect(result.loggedIn).toBe(false)
     expect(result.message.length).toBeGreaterThan(0)
     expect(result.status.state).toBe('runtime-missing')
-    supervisor.dispose()
+    await supervisor.dispose()
+  })
+
+  it('resets local state and can start again', async () => {
+    const harness = createHarness()
+    const statuses: SensorStatus[] = []
+    const supervisor = createSupervisor(paths, harness, {
+      onStatus: (status) => statuses.push(status),
+    })
+    await supervisor.start()
+
+    supervisor.resetLocalState()
+
+    const status = await supervisor.getStatus()
+    expect(status.state).toBe('stopped')
+    expect(status.running).toBe(false)
+    expect(status.enabled).toBe(false)
+    expect(status.instanceId).toBeUndefined()
+    expect(status.lastError).toBeUndefined()
+    expect(statuses.some((item) => item.state === 'stopped')).toBe(true)
+
+    await supervisor.start()
+    expect((await supervisor.getStatus()).state).toBe('running')
+    expect(harness.spawnCalls).toHaveLength(2)
+
+    await supervisor.stop()
+  })
+
+  it('maps the preview methods to camelCase shared types', async () => {
+    const harness = createHarness()
+    const supervisor = createSupervisor(paths, harness)
+    await supervisor.start()
+
+    const status = await supervisor.getPreviewStatus()
+    expect(status.enabled).toBe(true)
+    expect(status.intervalSeconds).toBe(20)
+    expect(status.platform).toBe('win32')
+    expect(status.privacy).toContain('不上传服务器')
+    expect(status.sources.screen).toEqual({
+      enabled: true,
+      available: true,
+      engine: 'mss',
+    })
+    expect(status.sources.clipboard.enabled).toBe(false)
+    expect(status.counters.skippedFrames).toBe(7)
+    expect(status.lastFrameAt).toBe('2026-11-18T12:30:00+08:00')
+
+    const frames = await supervisor.getPreviewFrames(5)
+    expect(frames.total).toBe(1)
+    expect(frames.frames[0]?.changeRatio).toBe(0.32)
+    expect(frames.frames[0]?.ocr?.chars).toBe(321)
+    expect(frames.frames[0]?.ocr?.text).toBe('识别到的文字')
+    expect(harness.children[0]?.requests.at(-1)?.params).toEqual({ limit: 5 })
+
+    const image = await supervisor.getPreviewFrameImage('f1')
+    expect(image).toEqual({ id: 'f1', mime: 'image/jpeg', base64: 'AAAA' })
+
+    const apps = await supervisor.getPreviewApps(10)
+    expect(apps.available).toBe(true)
+    expect(apps.current?.process).toBe('chrome.exe')
+    expect(apps.events[0]?.seconds).toBe(120)
+    expect(apps.today[0]?.share).toBe(0.62)
+    expect(apps.totalSeconds).toBe(5800)
+
+    const clipboard = await supervisor.getPreviewClipboard(20)
+    expect(clipboard.available).toBe(true)
+    expect(clipboard.enabled).toBe(false)
+    expect(clipboard.items[0]?.text).toBe('剪贴板内容')
+
+    const activity = await supervisor.getPreviewActivity(30)
+    expect(activity.idleSeconds).toBe(12)
+    expect(activity.minutes[0]).toEqual({ minute: '12:28', activeSeconds: 42 })
+    expect(harness.children[0]?.requests.at(-1)?.params).toEqual({ minutes: 30 })
+
+    await supervisor.stop()
+  })
+
+  it('saves the preview config with snake_case keys and returns the new status', async () => {
+    const harness = createHarness()
+    const supervisor = createSupervisor(paths, harness)
+    await supervisor.start()
+
+    const status = await supervisor.savePreviewConfig({
+      enabled: false,
+      intervalSeconds: 30,
+      sources: { screen: false, clipboard: true },
+    })
+
+    const request = harness.children[0]?.requests
+      .filter((item) => item.method === 'preview.config.set')
+      .at(-1)
+    expect(request?.params).toEqual({
+      patch: {
+        enabled: false,
+        interval_seconds: 30,
+        sources: { screen: false, clipboard: true },
+      },
+    })
+    expect(status.enabled).toBe(false)
+    expect(status.intervalSeconds).toBe(30)
+    expect(status.sources.clipboard.enabled).toBe(true)
+    expect(status.sources.screen.enabled).toBe(false)
+
+    await supervisor.stop()
+  })
+
+  it('rejects preview calls when the engine is not running', async () => {
+    const harness = createHarness()
+    const supervisor = createSupervisor(paths, harness)
+
+    await expect(supervisor.getPreviewStatus()).rejects.toThrow('未运行')
+    await expect(supervisor.getPreviewFrames()).rejects.toThrow('未运行')
+    await supervisor.dispose()
   })
 })
-

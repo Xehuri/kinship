@@ -16,7 +16,7 @@ async function waitForReadySensor(settings: SettingsPage): Promise<void> {
   const deadline = Date.now() + 20_000
   while (Date.now() < deadline) {
     const body = await settings.text()
-    if (body.includes('外部实例') || body.includes('运行中')) return
+    if (body.includes('运行中')) return
     await sleep(100)
   }
   throw new Error(`等待采集端状态超时；当前文本：${await settings.text()}`)
@@ -53,9 +53,7 @@ test('resets all local parameters and returns to the first-run setup', async () 
       AXEUH_DISABLE_TRAY: '1',
       AXEUH_SERVER_URL: 'http://127.0.0.1:1',
       AXEUH_START_ROUTE: 'settings',
-      AXEUH_FAKE_SENSOR_URL: sensor.baseUrl,
-      AXEUH_FAKE_SENSOR_TOKEN: sensor.token,
-      AXEUH_FAKE_SENSOR_INSTANCE_ID: 'e2e-instance',
+      ...sensor.env,
     },
   })
 

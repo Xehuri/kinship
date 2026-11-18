@@ -51,13 +51,10 @@ const pngOutputs = [
   { path: 'app/src/main/res/mipmap-xhdpi/ic_launcher.png', size: 96 },
   { path: 'app/src/main/res/mipmap-xxhdpi/ic_launcher.png', size: 144 },
   { path: 'app/src/main/res/mipmap-xxxhdpi/ic_launcher.png', size: 192 },
-  { path: 'desktop/pc-sensor/assets/tray-icon-32.png', size: 32 },
-  { path: 'desktop/pc-sensor/assets/tray-icon-64.png', size: 64 },
 ].map((entry) => ({ ...entry, absolute: resolve(repoRoot, entry.path) }))
 
 const icoOutputs = [
   { path: 'desktop/resources/icon.ico' },
-  { path: 'desktop/pc-sensor/assets/kinship-pc-sensor.ico' },
 ].map((entry) => ({ ...entry, absolute: resolve(repoRoot, entry.path) }))
 
 function sha256(buffer) {

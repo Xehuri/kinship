@@ -29,25 +29,21 @@ async function clickNavAndExpect(settings: SettingsPage, id: string): Promise<vo
   expect(await readActiveNav(settings)).toBe(`nav-${id}`)
 }
 
-interface SensorRequest {
+interface SensorRpcRequest {
   readonly method: string
-  readonly url: string
-  readonly body: string | null
+  readonly params?: unknown
 }
 
-function readConfigPatch(request: SensorRequest): Record<string, unknown> | null {
-  if (request.method !== 'POST' || request.url !== '/pc-sensor/config') return null
-  if (request.body === null) return null
-  try {
-    const parsed: unknown = JSON.parse(request.body)
-    if (typeof parsed !== 'object' || parsed === null) return null
-    return parsed as Record<string, unknown>
-  } catch {
-    return null
-  }
+function readConfigPatch(request: SensorRpcRequest): Record<string, unknown> | null {
+  if (request.method !== 'config.set') return null
+  const params = request.params
+  if (typeof params !== 'object' || params === null) return null
+  const patch = (params as Record<string, unknown>)['patch']
+  if (typeof patch !== 'object' || patch === null || Array.isArray(patch)) return null
+  return patch as Record<string, unknown>
 }
 
-function readConfigPatches(requests: readonly SensorRequest[]): Record<string, unknown>[] {
+function readConfigPatches(requests: readonly SensorRpcRequest[]): Record<string, unknown>[] {
   const patches: Record<string, unknown>[] = []
   for (const request of requests) {
     const patch = readConfigPatch(request)
@@ -60,7 +56,7 @@ async function waitForSensorStatus(settings: SettingsPage): Promise<void> {
   const deadline = Date.now() + 20_000
   while (Date.now() < deadline) {
     const body = await settings.text()
-    if (body.includes('外部实例') || body.includes('运行中')) return
+    if (body.includes('运行中')) return
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 100)
     })
@@ -78,9 +74,7 @@ test('settings save the sensor config through the fake sensor', async () => {
       AXEUH_DISABLE_TRAY: '1',
       AXEUH_SERVER_URL: 'http://127.0.0.1:1',
       AXEUH_START_ROUTE: 'settings',
-      AXEUH_FAKE_SENSOR_URL: sensor.baseUrl,
-      AXEUH_FAKE_SENSOR_TOKEN: sensor.token,
-      AXEUH_FAKE_SENSOR_INSTANCE_ID: 'e2e-instance',
+      ...sensor.env,
     },
   })
 
@@ -94,7 +88,7 @@ test('settings save the sensor config through the fake sensor', async () => {
     await settings.click('[data-test="save-all"]')
     await settings.waitForText('更改已保存', 20_000)
 
-    const requests = sensor.requests as readonly SensorRequest[]
+    const requests = sensor.requests as readonly SensorRpcRequest[]
     const savedPatch = readConfigPatches(requests)
       .filter((patch) => patch['idle_threshold'] === 120)
       .at(-1)
@@ -217,9 +211,7 @@ test('saves ordered network layers and synchronizes the layer TLS to the sensor'
       AXEUH_DISABLE_TRAY: '1',
       AXEUH_SERVER_URL: 'http://127.0.0.1:1',
       AXEUH_START_ROUTE: 'settings',
-      AXEUH_FAKE_SENSOR_URL: sensor.baseUrl,
-      AXEUH_FAKE_SENSOR_TOKEN: sensor.token,
-      AXEUH_FAKE_SENSOR_INSTANCE_ID: 'e2e-instance',
+      ...sensor.env,
     },
   })
 
@@ -240,7 +232,7 @@ test('saves ordered network layers and synchronizes the layer TLS to the sensor'
     await settings.waitForText('可用')
     await settings.waitForSelector('[data-test="network-layer-current"]')
 
-    const requests = sensor.requests as readonly SensorRequest[]
+    const requests = sensor.requests as readonly SensorRpcRequest[]
     const savedPatch = readConfigPatches(requests)
       .filter((patch) => patch['server_url'] === fixture.url)
       .at(-1)
@@ -261,5 +253,126 @@ test('saves ordered network layers and synchronizes the layer TLS to the sensor'
     await desktop.close()
     await sensor.close()
     await fixture.close()
+  }
+})
+
+test('preview IPC returns camelCase engine data over stdio', async () => {
+  const sensor = await startFakeSensor({ instanceId: 'e2e-preview-instance' })
+  const desktop = await launchDesktop({
+    waitForSpa: false,
+    env: {
+      AXEUH_DISABLE_TRAY: '1',
+      AXEUH_SERVER_URL: 'http://127.0.0.1:1',
+      AXEUH_START_ROUTE: 'settings',
+      ...sensor.env,
+    },
+  })
+
+  try {
+    const settings = await getSettingsPage(desktop)
+    await settings.waitForText('桌面设置')
+
+    const status = await settings.evaluate(`window.axeuh.getPreviewStatus()`)
+    expect(status).toMatchObject({
+      ok: true,
+      data: {
+        enabled: true,
+        intervalSeconds: 20,
+        privacy: expect.stringContaining('不上传服务器'),
+        counters: { frames: 2, skippedFrames: 1 },
+      },
+    })
+    expect(status.data.sources.clipboard.enabled).toBe(false)
+    expect(status.data.sources.screen.engine).toBe('mss')
+
+    const frames = await settings.evaluate(`window.axeuh.getPreviewFrames(5)`)
+    expect(frames.ok).toBe(true)
+    expect(frames.data.total).toBe(2)
+    expect(frames.data.frames[0]).toMatchObject({
+      id: 'f1',
+      process: 'chrome.exe',
+      changeRatio: 0.32,
+    })
+    expect(frames.data.frames[0].thumb.startsWith('data:image/jpeg;base64,')).toBe(true)
+    expect(frames.data.frames[0].ocr.text).toContain('假引擎预览 OCR 文本')
+
+    const image = await settings.evaluate(`window.axeuh.getPreviewFrameImage('f1')`)
+    expect(image).toMatchObject({ ok: true, data: { id: 'f1', mime: 'image/jpeg' } })
+    expect(image.data.base64.length).toBeGreaterThan(10)
+
+    const apps = await settings.evaluate(`window.axeuh.getPreviewApps(5)`)
+    expect(apps.ok).toBe(true)
+    expect(apps.data.current.process).toBe('chrome.exe')
+    expect(apps.data.today[0].share).toBeCloseTo(0.62)
+    expect(apps.data.totalSeconds).toBe(5800)
+
+    const clipboard = await settings.evaluate(`window.axeuh.getPreviewClipboard(5)`)
+    expect(clipboard).toMatchObject({ ok: true, data: { available: true, enabled: false } })
+
+    const activity = await settings.evaluate(`window.axeuh.getPreviewActivity(30)`)
+    expect(activity.ok).toBe(true)
+    expect(activity.data.idleSeconds).toBe(12)
+    expect(activity.data.minutes.length).toBe(2)
+
+    const saved = await settings.evaluate(
+      `window.axeuh.savePreviewConfig({ enabled: false, intervalSeconds: 30, sources: { screen: false } })`,
+    )
+    expect(saved.ok).toBe(true)
+    expect(saved.data.enabled).toBe(false)
+    expect(saved.data.intervalSeconds).toBe(30)
+    expect(saved.data.sources.screen.enabled).toBe(false)
+
+    const patched = sensor.requests.find((request: SensorRpcRequest) => {
+      if (request.method !== 'preview.config.set') return false
+      const params = request.params as Record<string, unknown> | undefined
+      const patch = params?.['patch'] as Record<string, unknown> | undefined
+      return patch?.['interval_seconds'] === 30
+    })
+    expect(patched).toBeDefined()
+  } finally {
+    await desktop.close()
+    await sensor.close()
+  }
+})
+
+test('settings render the data preview section', async () => {
+  const sensor = await startFakeSensor({ instanceId: 'e2e-preview-ui-instance' })
+  const desktop = await launchDesktop({
+    waitForSpa: false,
+    env: {
+      AXEUH_DISABLE_TRAY: '1',
+      AXEUH_SERVER_URL: 'http://127.0.0.1:1',
+      AXEUH_START_ROUTE: 'settings',
+      ...sensor.env,
+    },
+  })
+
+  try {
+    const settings = await getSettingsPage(desktop)
+    await settings.waitForText('桌面设置')
+
+    await settings.waitForSelector('[data-test="nav-preview"]')
+    await settings.click('[data-test="nav-preview"]')
+    await settings.waitForSelector('#section-preview')
+    await settings.waitForSelector('[data-test="data-preview-panel"]')
+
+    const sectionText = await settings.evaluate(
+      "document.getElementById('section-preview')?.textContent ?? ''",
+    )
+    expect(sectionText).toContain('数据预览')
+    expect(sectionText).toContain('不上传服务器')
+
+    // OCR 文本在折叠的 <details> 里，innerText 不包含折叠内容，改用 textContent 校验
+    await settings.waitForSelector('[data-test="preview-ocr-list"]', 15_000)
+    const ocrText = await settings.evaluate(
+      "document.querySelector('[data-test=\"preview-ocr-list\"]')?.textContent ?? ''",
+    )
+    expect(ocrText).toContain('假引擎预览 OCR 文本')
+
+    mkdirSync(ARTIFACTS_DIR, { recursive: true })
+    await settings.screenshot(join(ARTIFACTS_DIR, `settings-preview-${Date.now()}.png`))
+  } finally {
+    await desktop.close()
+    await sensor.close()
   }
 })

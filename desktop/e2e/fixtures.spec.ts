@@ -107,26 +107,18 @@ test('accepts desktop login and pc sync posts', async () => {
   }
 })
 
-test('fake sensor guards routes with bearer auth and shuts down', async () => {
+test('fake stdio engine answers JSON-RPC and shuts down', async () => {
   const sensor = await startFakeSensor()
+  const engine = await sensor.spawnEngine()
   try {
-    const health = await fetch(`${sensor.baseUrl}/health`)
-    expect(health.status).toBe(200)
-    expect(await health.json()).toMatchObject({
-      status: 'ok',
-      agent_id: 'fixture-agent',
-      agent_name: 'Fixture PC',
+    const pong = await engine.request('ping', {})
+    expect(pong).toMatchObject({
       version: '2.1.0',
+      instanceId: 'fixture-instance',
     })
 
-    const unauthorized = await fetch(`${sensor.baseUrl}/pc-sensor/status`)
-    expect(unauthorized.status).toBe(401)
-
-    const status = await fetch(`${sensor.baseUrl}/pc-sensor/status`, {
-      headers: { Authorization: `Bearer ${sensor.token}` },
-    })
-    expect(status.status).toBe(200)
-    expect(await status.json()).toMatchObject({
+    const status = await engine.request('status.get', {})
+    expect(status).toMatchObject({
       running: true,
       enabled: true,
       logged_in: true,
@@ -134,41 +126,40 @@ test('fake sensor guards routes with bearer auth and shuts down', async () => {
       version: '2.1.0',
     })
 
-    const shutdown = await fetch(`${sensor.baseUrl}/shutdown`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${sensor.token}` },
-    })
-    expect(shutdown.status).toBe(200)
-    expect(await shutdown.json()).toEqual({ success: true })
+    const failure = await engine.request('nope.method', {}).catch((error: unknown) => error)
+    expect(failure).toMatchObject({ code: 'unknown_method' })
+
+    await engine.request('shutdown', {})
+    await engine.waitExit()
     expect(sensor.stopped).toBe(true)
   } finally {
+    await engine.close()
     await sensor.close()
   }
 })
 
-test('fake sensor merges config patches and masks its token', async () => {
+test('fake stdio engine merges config patches and masks its token', async () => {
   const sensor = await startFakeSensor()
+  const engine = await sensor.spawnEngine()
   try {
-    const config = await fetch(`${sensor.baseUrl}/pc-sensor/config`, {
-      headers: { Authorization: `Bearer ${sensor.token}` },
-    })
-    expect(config.status).toBe(200)
-    expect(await config.json()).toMatchObject({ enabled: true, backend_token: '******' })
+    const config = await engine.request('config.get', {})
+    expect(config).toMatchObject({ enabled: true, backend_token: '******' })
 
-    const patched = await fetch(`${sensor.baseUrl}/pc-sensor/config`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${sensor.token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enabled: false, idle_threshold: 600, backend_token: 'updated-token' }),
+    const patched = await engine.request('config.set', {
+      patch: { enabled: false, idle_threshold: 600, backend_token: 'updated-token' },
     })
-    expect(patched.status).toBe(200)
-    expect(await patched.json()).toMatchObject({
-      enabled: false,
-      idle_threshold: 600,
-      backend_token: '******',
+    expect(patched).toMatchObject({
+      success: true,
+      config: {
+        enabled: false,
+        idle_threshold: 600,
+        backend_token: '******',
+      },
     })
     expect(sensor.config.idle_threshold).toBe(600)
-    expect(sensor.requests.at(-1).body).toContain('updated-token')
+    expect(JSON.stringify(sensor.requests.at(-1))).toContain('updated-token')
   } finally {
+    await engine.close()
     await sensor.close()
   }
 })

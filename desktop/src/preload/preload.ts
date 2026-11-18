@@ -17,6 +17,13 @@ import type {
   NetworkConfig,
   NetworkConfigSaveResult,
   NetworkStateView,
+  PreviewActivity,
+  PreviewApps,
+  PreviewClipboard,
+  PreviewConfigPatch,
+  PreviewFrameImage,
+  PreviewFrames,
+  PreviewStatus,
   SensorConfigPatch,
   SensorConfigView,
   SensorLoginTestResult,
@@ -107,8 +114,34 @@ const api: DesktopApi = {
   testSensorLogin(): Promise<IpcResult<SensorLoginTestResult>> {
     return invoke<SensorLoginTestResult>(IPC.SENSOR_TEST_LOGIN)
   },
-  openSensorPanel(): Promise<IpcResult<void>> {
-    return invoke<void>(IPC.SENSOR_PANEL_OPEN)
+  getPreviewStatus(): Promise<IpcResult<PreviewStatus>> {
+    return invoke<PreviewStatus>(IPC.PREVIEW_STATUS_GET)
+  },
+  savePreviewConfig(patch: PreviewConfigPatch): Promise<IpcResult<PreviewStatus>> {
+    return invoke<PreviewStatus>(IPC.PREVIEW_CONFIG_SAVE, patch)
+  },
+  getPreviewFrames(limit?: number): Promise<IpcResult<PreviewFrames>> {
+    return limit === undefined
+      ? invoke<PreviewFrames>(IPC.PREVIEW_FRAMES_GET)
+      : invoke<PreviewFrames>(IPC.PREVIEW_FRAMES_GET, limit)
+  },
+  getPreviewFrameImage(id: string): Promise<IpcResult<PreviewFrameImage>> {
+    return invoke<PreviewFrameImage>(IPC.PREVIEW_FRAME_IMAGE_GET, id)
+  },
+  getPreviewApps(limit?: number): Promise<IpcResult<PreviewApps>> {
+    return limit === undefined
+      ? invoke<PreviewApps>(IPC.PREVIEW_APPS_GET)
+      : invoke<PreviewApps>(IPC.PREVIEW_APPS_GET, limit)
+  },
+  getPreviewClipboard(limit?: number): Promise<IpcResult<PreviewClipboard>> {
+    return limit === undefined
+      ? invoke<PreviewClipboard>(IPC.PREVIEW_CLIPBOARD_GET)
+      : invoke<PreviewClipboard>(IPC.PREVIEW_CLIPBOARD_GET, limit)
+  },
+  getPreviewActivity(minutes?: number): Promise<IpcResult<PreviewActivity>> {
+    return minutes === undefined
+      ? invoke<PreviewActivity>(IPC.PREVIEW_ACTIVITY_GET)
+      : invoke<PreviewActivity>(IPC.PREVIEW_ACTIVITY_GET, minutes)
   },
   openLogs(): Promise<IpcResult<void>> {
     return invoke<void>(IPC.LOGS_OPEN)

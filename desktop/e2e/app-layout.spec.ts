@@ -71,9 +71,7 @@ test('settings layout keeps header actions visible at the 960px minimum and floa
       AXEUH_DISABLE_TRAY: '1',
       AXEUH_SERVER_URL: 'http://127.0.0.1:1',
       AXEUH_START_ROUTE: 'settings',
-      AXEUH_FAKE_SENSOR_URL: sensor.baseUrl,
-      AXEUH_FAKE_SENSOR_TOKEN: sensor.token,
-      AXEUH_FAKE_SENSOR_INSTANCE_ID: 'e2e-layout-instance',
+      ...sensor.env,
     },
   })
 

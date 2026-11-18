@@ -9,10 +9,9 @@ import { startFixtureServer } from './fixtures/server.mjs'
 
 const TOKEN_WAIT_MS = 20_000
 
-interface SensorRequest {
+interface SensorRpcRequest {
   readonly method: string
-  readonly url: string
-  readonly body: string | null
+  readonly params?: unknown
 }
 
 interface TokenBridgeState {
@@ -30,16 +29,13 @@ async function readTokenBridgeState(page: Page): Promise<TokenBridgeState> {
   })
 }
 
-function readConfigPostBody(request: SensorRequest): Record<string, unknown> | null {
-  if (request.method !== 'POST' || request.url !== '/pc-sensor/config') return null
-  if (request.body === null) return null
-  try {
-    const parsed: unknown = JSON.parse(request.body)
-    if (typeof parsed !== 'object' || parsed === null) return null
-    return parsed as Record<string, unknown>
-  } catch {
-    return null
-  }
+function readConfigPostBody(request: SensorRpcRequest): Record<string, unknown> | null {
+  if (request.method !== 'config.set') return null
+  const params = request.params
+  if (typeof params !== 'object' || params === null) return null
+  const patch = (params as Record<string, unknown>)['patch']
+  if (typeof patch !== 'object' || patch === null || Array.isArray(patch)) return null
+  return patch as Record<string, unknown>
 }
 
 test('first-run setup trusts the fixture certificate and loads the SPA', async () => {
@@ -52,9 +48,7 @@ test('first-run setup trusts the fixture certificate and loads the SPA', async (
     env: {
       AXEUH_DISABLE_TRAY: '1',
       AXEUH_TOKEN_POLL_MS: '200',
-      AXEUH_FAKE_SENSOR_URL: sensor.baseUrl,
-      AXEUH_FAKE_SENSOR_TOKEN: sensor.token,
-      AXEUH_FAKE_SENSOR_INSTANCE_ID: 'e2e-instance',
+      ...sensor.env,
     },
   })
 
@@ -165,7 +159,7 @@ test('first-run setup trusts the fixture certificate and loads the SPA', async (
     })
     await settingsAfterOpen.screenshot(join(ARTIFACTS_DIR, `setup-settings-${stamp}.png`))
 
-    const configPatch = (sensor.requests as readonly SensorRequest[])
+    const configPatch = (sensor.requests as readonly SensorRpcRequest[])
       .map((request) => readConfigPostBody(request))
       .filter((patch): patch is Record<string, unknown> => patch !== null)
       .at(-1)

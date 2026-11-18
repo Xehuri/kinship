@@ -35,9 +35,7 @@ test('loads the real backend main SPA next to the local settings view', async ()
       AXEUH_DISABLE_TRAY: '1',
       AXEUH_SERVER_URL: REAL_SERVER_URL,
       AXEUH_START_ROUTE: 'settings',
-      AXEUH_FAKE_SENSOR_URL: sensor.baseUrl,
-      AXEUH_FAKE_SENSOR_TOKEN: sensor.token,
-      AXEUH_FAKE_SENSOR_INSTANCE_ID: 'e2e-instance',
+      ...sensor.env,
     },
   })
 

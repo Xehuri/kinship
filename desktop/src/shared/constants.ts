@@ -6,8 +6,6 @@ export const APP_ID = 'com.xehuri.kinship.desktop'
 // Default port is 8768; enabling HTTPS keeps the same port (ssl.enabled decides the protocol).
 export const DEFAULT_SERVER_URL = 'https://server.example:8768'
 
-export const DEFAULT_SENSOR_PORT = 18888
-export const SENSOR_PORT_SCAN_RANGE = Object.freeze({ start: 18889, end: 18898 })
 export const DEFAULT_IDLE_THRESHOLD_SECONDS = 300
 
 export const HEALTH_TIMEOUT_MS = 5000

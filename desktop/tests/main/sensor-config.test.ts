@@ -14,13 +14,9 @@ import {
   ensureAgentConfig,
   readAgentConfig,
   readCollectionConfig,
-  writeAgentConfig,
   writeCollectionConfig,
 } from '../../src/main/lib/sensor-config'
-import type {
-  SensorAgentConfig,
-  SensorCollectionConfig,
-} from '../../src/main/lib/sensor-config'
+import type { SensorCollectionConfig } from '../../src/main/lib/sensor-config'
 
 const TOKEN = 'a'.repeat(43)
 
@@ -40,12 +36,7 @@ describe('sensor config', () => {
   })
 
   it('mirrors the PC sensor defaults without password fields', () => {
-    expect(DEFAULT_AGENT_CONFIG).toEqual({
-      server_host: '127.0.0.1',
-      server_port: 18888,
-      agent_token: '',
-      instance_id: '',
-    })
+    expect(DEFAULT_AGENT_CONFIG).toEqual({ instance_id: '' })
     expect(DEFAULT_COLLECTION_CONFIG).toEqual({
       enabled: false,
       server_url: '',
@@ -65,63 +56,72 @@ describe('sensor config', () => {
     expect('password_enc' in DEFAULT_COLLECTION_CONFIG).toBe(false)
   })
 
-  it('creates a loopback agent config with a generated token and instance id when missing', () => {
+  it('creates a config.json that only keeps the generated instance id', () => {
     const path = join(directory, 'config.json')
 
-    const agent = ensureAgentConfig(path, { preferredPort: 18890 })
+    const agent = ensureAgentConfig(path)
 
-    expect(agent.server_host).toBe('127.0.0.1')
-    expect(agent.server_port).toBe(18890)
-    expect(agent.agent_token).toMatch(/^[A-Za-z0-9_-]{43}$/)
     expect(agent.instance_id).toMatch(
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
     )
     expect(readAgentConfig(path)).toEqual(agent)
-  })
-
-  it('preserves a valid token and instance id while updating the port', () => {
-    const path = join(directory, 'config.json')
-    const existing: SensorAgentConfig = {
-      ...DEFAULT_AGENT_CONFIG,
-      server_port: 18888,
-      agent_token: TOKEN,
-      instance_id: 'instance-keep',
+    const raw = readJsonFile<unknown>(path)
+    expect(isRecord(raw)).toBe(true)
+    if (isRecord(raw)) {
+      expect(raw['instance_id']).toBe(agent.instance_id)
+      expect('server_host' in raw).toBe(false)
+      expect('server_port' in raw).toBe(false)
+      expect('agent_token' in raw).toBe(false)
     }
-    writeAgentConfig(path, existing)
-
-    const agent = ensureAgentConfig(path, { preferredPort: 18895 })
-
-    expect(agent.server_port).toBe(18895)
-    expect(agent.agent_token).toBe(TOKEN)
-    expect(agent.instance_id).toBe('instance-keep')
   })
 
-  it('preserves unknown agent config keys when rotating a short token', () => {
+  it('keeps the existing instance id and strips legacy agent fields', () => {
     const path = join(directory, 'config.json')
     writeJsonAtomic(path, {
-      ...DEFAULT_AGENT_CONFIG,
-      agent_token: 'short',
       instance_id: 'instance-keep',
-      custom_flag: true,
+      server_host: '127.0.0.1',
+      server_port: 18888,
+      agent_token: TOKEN,
     })
 
-    const agent = ensureAgentConfig(path, { preferredPort: 18888 })
+    const agent = ensureAgentConfig(path)
 
-    expect(agent.agent_token).not.toBe('short')
     expect(agent.instance_id).toBe('instance-keep')
     const raw = readJsonFile<unknown>(path)
     expect(isRecord(raw)).toBe(true)
-    if (isRecord(raw)) expect(raw['custom_flag']).toBe(true)
+    if (isRecord(raw)) {
+      expect(raw['instance_id']).toBe('instance-keep')
+      expect('server_host' in raw).toBe(false)
+      expect('server_port' in raw).toBe(false)
+      expect('agent_token' in raw).toBe(false)
+    }
+  })
+
+  it('preserves unknown agent config keys when creating the instance id', () => {
+    const path = join(directory, 'config.json')
+    writeJsonAtomic(path, {
+      agent_token: 'short',
+      custom_flag: true,
+    })
+
+    const agent = ensureAgentConfig(path)
+
+    expect(agent.instance_id).toHaveLength(36)
+    const raw = readJsonFile<unknown>(path)
+    expect(isRecord(raw)).toBe(true)
+    if (isRecord(raw)) {
+      expect(raw['custom_flag']).toBe(true)
+      expect('agent_token' in raw).toBe(false)
+    }
   })
 
   it('recreates a corrupt agent config', () => {
     const path = join(directory, 'config.json')
     writeFileSync(path, '{not-json', 'utf8')
 
-    const agent = ensureAgentConfig(path, { preferredPort: 18888 })
+    const agent = ensureAgentConfig(path)
 
-    expect(agent.server_port).toBe(18888)
-    expect(agent.agent_token).toHaveLength(43)
+    expect(agent.instance_id).toHaveLength(36)
     expect(existsSync(`${path}.bak`)).toBe(false)
   })
 
@@ -430,10 +430,10 @@ describe('sensor TLS mapping', () => {
 })
 
 describe('buildSensorStatus', () => {
-  const local = { state: 'running' as const, port: 18888, enabled: true }
+  const local = { state: 'running' as const, enabled: true }
 
   it('maps the remote auth_error into authError', () => {
-    const status = buildSensorStatus(local, null, {
+    const status = buildSensorStatus(local, {
       running: true,
       enabled: true,
       logged_in: false,
@@ -447,7 +447,7 @@ describe('buildSensorStatus', () => {
   })
 
   it('omits authError when the remote status has an empty value', () => {
-    const status = buildSensorStatus(local, null, {
+    const status = buildSensorStatus(local, {
       running: true,
       enabled: true,
       logged_in: true,

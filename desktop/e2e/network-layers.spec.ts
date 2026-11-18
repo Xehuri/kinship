@@ -18,10 +18,9 @@ interface PersistedConfig {
   readonly window?: { readonly minimizeToTray?: boolean; readonly openAtLogin?: boolean }
 }
 
-interface SensorRequest {
+interface SensorRpcRequest {
   readonly method: string
-  readonly url: string
-  readonly body: string | null
+  readonly params?: unknown
 }
 
 function writeLayersConfig(
@@ -45,13 +44,13 @@ function readPersisted(userDataDir: string): PersistedConfig {
   ) as PersistedConfig
 }
 
-function readConfigPatch(request: SensorRequest): Record<string, unknown> | null {
-  if (request.method !== 'POST' || request.url !== '/pc-sensor/config') return null
-  if (request.body === null) return null
-  const parsed: unknown = JSON.parse(request.body)
-  return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
-    ? (parsed as Record<string, unknown>)
-    : null
+function readConfigPatch(request: SensorRpcRequest): Record<string, unknown> | null {
+  if (request.method !== 'config.set') return null
+  const params = request.params
+  if (typeof params !== 'object' || params === null) return null
+  const patch = (params as Record<string, unknown>)['patch']
+  if (typeof patch !== 'object' || patch === null || Array.isArray(patch)) return null
+  return patch as Record<string, unknown>
 }
 
 async function openSettings(app: ElectronApplication): Promise<SettingsPage> {
@@ -80,9 +79,7 @@ test('probes layers in order, selects the healthy origin and syncs layer TLS to 
     env: {
       AXEUH_DISABLE_TRAY: '1',
       AXEUH_TOKEN_POLL_MS: '200',
-      AXEUH_FAKE_SENSOR_URL: sensor.baseUrl,
-      AXEUH_FAKE_SENSOR_TOKEN: sensor.token,
-      AXEUH_FAKE_SENSOR_INSTANCE_ID: 'e2e-layer-instance',
+      ...sensor.env,
     },
     prepareUserData: (dir) => {
       writeLayersConfig(dir, [
@@ -198,9 +195,7 @@ test('falls back to the next layer when the main SPA fails to load', async () =>
     env: {
       AXEUH_DISABLE_TRAY: '1',
       AXEUH_TOKEN_POLL_MS: '200',
-      AXEUH_FAKE_SENSOR_URL: sensor.baseUrl,
-      AXEUH_FAKE_SENSOR_TOKEN: sensor.token,
-      AXEUH_FAKE_SENSOR_INSTANCE_ID: 'e2e-fallback-instance',
+      ...sensor.env,
     },
     prepareUserData: (dir) => {
       writeLayersConfig(dir, [
@@ -257,9 +252,7 @@ test('blocks the remote SPA when no startup token is available', async () => {
     env: {
       AXEUH_DISABLE_TRAY: '1',
       AXEUH_STARTUP_AUTH_WAIT_MS: '1200',
-      AXEUH_FAKE_SENSOR_URL: sensor.baseUrl,
-      AXEUH_FAKE_SENSOR_TOKEN: sensor.token,
-      AXEUH_FAKE_SENSOR_INSTANCE_ID: 'e2e-guard-instance',
+      ...sensor.env,
     },
     prepareUserData: (dir) => {
       writeLayersConfig(dir, [

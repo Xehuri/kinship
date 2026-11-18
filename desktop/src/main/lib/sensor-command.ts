@@ -6,15 +6,11 @@ export interface SensorArgsOptions {
   readonly parentPid: number
 }
 
-function normalizeBaseUrl(baseUrl: string): string {
-  return baseUrl.replace(/\/+$/, '')
-}
-
+// 采集引擎以 stdio JSON-RPC 模式运行：不再监听端口，也不再依赖 --silent/--no-tray。
 export function buildSensorArgs(options: SensorArgsOptions): string[] {
   return [
     options.appScript,
-    '--silent',
-    '--no-tray',
+    '--stdio',
     '--data-dir',
     options.dataDir,
     '--parent-pid',
@@ -26,38 +22,6 @@ export function buildSensorSpawnOptions(appDir: string): SpawnOptions {
   return {
     cwd: appDir,
     windowsHide: true,
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: ['pipe', 'pipe', 'pipe'],
   }
-}
-
-export function buildPanelUrl(baseUrl: string): string {
-  return `${normalizeBaseUrl(baseUrl)}/pc-config`
-}
-
-export function buildStatusUrl(baseUrl: string): string {
-  return `${normalizeBaseUrl(baseUrl)}/pc-sensor/status`
-}
-
-export function buildConfigUrl(baseUrl: string): string {
-  return `${normalizeBaseUrl(baseUrl)}/pc-sensor/config`
-}
-
-export function buildAuthTokenUrl(baseUrl: string): string {
-  return `${normalizeBaseUrl(baseUrl)}/pc-sensor/auth-token`
-}
-
-export function buildTestLoginUrl(baseUrl: string): string {
-  return `${normalizeBaseUrl(baseUrl)}/pc-sensor/test-login`
-}
-
-export function buildShutdownUrl(baseUrl: string): string {
-  return `${normalizeBaseUrl(baseUrl)}/shutdown`
-}
-
-export function buildRestartUrl(baseUrl: string): string {
-  return `${normalizeBaseUrl(baseUrl)}/restart`
-}
-
-export function buildAuthorizationHeader(token: string): string {
-  return `Bearer ${token}`
 }

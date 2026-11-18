@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import type {
   NetworkLayerTlsMode,
   SensorConfigPatch,
@@ -9,12 +9,11 @@ import type {
 } from '../../shared/types'
 import { resolveTransportServerUrl } from '../../shared/validation'
 import { FileMissingError, JsonParseError, readJsonFile, writeJsonAtomic } from './atomic-json'
-import type { SensorHealthBody } from './sensor-probe'
+
+// 采集端本地配置。契约（stdio v1）要求 config.json 只保留 instance_id：
+// server_host / server_port / agent_token 已随本机 HTTP 一起退役，旧文件仍可读入。
 
 export interface SensorAgentConfig {
-  server_host: string
-  server_port: number
-  agent_token: string
   instance_id: string
 }
 
@@ -37,9 +36,7 @@ export interface SensorCollectionConfig {
 }
 
 export interface EnsureAgentConfigOptions {
-  readonly preferredPort: number
   readonly instanceId?: string
-  readonly token?: string
 }
 
 export interface SensorTlsPolicy {
@@ -67,22 +64,21 @@ export interface SensorNetworkConfigContext {
 
 export interface SensorStatusLocalState {
   readonly state: SensorState
-  readonly port: number
   readonly enabled: boolean
-  readonly panelUrl?: string
   readonly logPath?: string
   readonly instanceId?: string
   readonly pid?: number
   readonly lastError?: string
 }
 
-const MIN_AGENT_TOKEN_LENGTH = 32
 const MASK = '******'
+const LEGACY_AGENT_KEYS: ReadonlySet<string> = new Set([
+  'server_host',
+  'server_port',
+  'agent_token',
+])
 
 export const DEFAULT_AGENT_CONFIG: SensorAgentConfig = {
-  server_host: '127.0.0.1',
-  server_port: 18888,
-  agent_token: '',
   instance_id: '',
 }
 
@@ -118,11 +114,6 @@ function readFiniteNumber(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback
 }
 
-function normalizePort(value: unknown, fallback: number): number {
-  const port = readFiniteNumber(value, fallback)
-  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : fallback
-}
-
 function readAgentRecord(path: string): Record<string, unknown> {
   const raw = readJsonFile<unknown>(path)
   if (!isRecord(raw)) {
@@ -132,16 +123,10 @@ function readAgentRecord(path: string): Record<string, unknown> {
 }
 
 function normalizeAgentRecord(raw: Record<string, unknown>): SensorAgentConfig {
+  // 旧文件里的 server_host/server_port/agent_token 直接忽略，不报错
   return {
-    server_host: readString(raw['server_host'], DEFAULT_AGENT_CONFIG.server_host),
-    server_port: normalizePort(raw['server_port'], DEFAULT_AGENT_CONFIG.server_port),
-    agent_token: readString(raw['agent_token']),
-    instance_id: readString(raw['instance_id']),
+    instance_id: readString(raw['instance_id']).trim(),
   }
-}
-
-function generateAgentToken(): string {
-  return randomBytes(32).toString('base64url')
 }
 
 function isMissingOrCorrupt(error: unknown): boolean {
@@ -175,7 +160,7 @@ export function writeCollectionConfig(path: string, config: SensorCollectionConf
 
 export function ensureAgentConfig(
   path: string,
-  options: EnsureAgentConfigOptions,
+  options: EnsureAgentConfigOptions = {},
 ): SensorAgentConfig {
   let raw: Record<string, unknown> | undefined
   try {
@@ -185,48 +170,31 @@ export function ensureAgentConfig(
   }
 
   const existing = raw === undefined ? undefined : normalizeAgentRecord(raw)
-  const existingToken = existing?.agent_token ?? ''
-  const generatedToken =
-    existingToken.length >= MIN_AGENT_TOKEN_LENGTH
-      ? existingToken
-      : options.token !== undefined && options.token.trim().length > 0
-        ? options.token.trim()
-        : generateAgentToken()
-
   const existingInstance = existing?.instance_id ?? ''
-  const generatedInstance =
+  const instanceId =
     existingInstance.length > 0
       ? existingInstance
       : options.instanceId !== undefined && options.instanceId.trim().length > 0
         ? options.instanceId.trim()
         : randomUUID()
 
-  const next: SensorAgentConfig = {
-    server_host: '127.0.0.1',
-    server_port: normalizePort(options.preferredPort, DEFAULT_AGENT_CONFIG.server_port),
-    agent_token: generatedToken,
-    instance_id: generatedInstance,
+  const preserved: Record<string, unknown> = {}
+  if (raw !== undefined) {
+    for (const [key, value] of Object.entries(raw)) {
+      if (key === 'instance_id' || LEGACY_AGENT_KEYS.has(key)) continue
+      preserved[key] = value
+    }
   }
 
-  const preserved: Record<string, unknown> = raw === undefined ? {} : { ...raw }
-  const changed =
-    raw === undefined ||
-    raw['server_host'] !== next.server_host ||
-    raw['server_port'] !== next.server_port ||
-    raw['agent_token'] !== next.agent_token ||
-    raw['instance_id'] !== next.instance_id
+  const legacyPresent =
+    raw !== undefined && [...LEGACY_AGENT_KEYS].some((key) => key in raw)
+  const changed = raw === undefined || raw['instance_id'] !== instanceId || legacyPresent
 
   if (changed) {
-    writeJsonAtomic(path, {
-      ...preserved,
-      server_host: next.server_host,
-      server_port: next.server_port,
-      agent_token: next.agent_token,
-      instance_id: next.instance_id,
-    })
+    writeJsonAtomic(path, { ...preserved, instance_id: instanceId })
   }
 
-  return next
+  return { instance_id: instanceId }
 }
 
 function cloneCollection(existing: SensorCollectionConfig | undefined): SensorCollectionConfig {
@@ -370,11 +338,9 @@ function readOptionalString(value: unknown): string | undefined {
 
 export function buildSensorStatus(
   local: SensorStatusLocalState,
-  health?: SensorHealthBody | null,
   status?: Record<string, unknown> | null,
 ): SensorStatus {
-  const processRunning =
-    local.state === 'running' || local.state === 'external' || local.state === 'starting'
+  const processRunning = local.state === 'running' || local.state === 'starting'
   const remoteRunning = status?.['running']
   const running = processRunning || remoteRunning === true
 
@@ -385,7 +351,6 @@ export function buildSensorStatus(
         ? status['enabled']
         : local.enabled,
     running,
-    port: local.port,
   }
 
   if (typeof status?.['logged_in'] === 'boolean') result.loggedIn = status['logged_in']
@@ -393,16 +358,13 @@ export function buildSensorStatus(
   const remoteInstance = readOptionalString(status?.['instance_id'])
   if (remoteInstance !== undefined) result.instanceId = remoteInstance
 
-  const agentId = health?.agent_id ?? readOptionalString(status?.['agent_id'])
-  if (agentId !== undefined && agentId.length > 0) result.agentId = agentId
-  const agentName = health?.agent_name ?? readOptionalString(status?.['agent_name'])
-  if (agentName !== undefined && agentName.length > 0) result.agentName = agentName
+  const agentId = readOptionalString(status?.['agent_id'])
+  if (agentId !== undefined) result.agentId = agentId
+  const agentName = readOptionalString(status?.['agent_name'])
+  if (agentName !== undefined) result.agentName = agentName
 
-  const pid =
-    readOptionalNumber(status?.['pid']) ??
-    (health !== undefined && health !== null ? health.pid : undefined)
+  const pid = readOptionalNumber(status?.['pid']) ?? local.pid
   if (pid !== undefined && pid > 0) result.pid = pid
-  if (local.pid !== undefined && result.pid === undefined) result.pid = local.pid
 
   const queueSize = readOptionalNumber(status?.['queue_size'])
   if (queueSize !== undefined) result.queueSize = queueSize
@@ -414,7 +376,6 @@ export function buildSensorStatus(
   if (lastEventAt !== undefined) result.lastEventAt = lastEventAt
 
   if (local.lastError !== undefined) result.lastError = local.lastError
-  if (local.panelUrl !== undefined) result.panelUrl = local.panelUrl
   if (local.logPath !== undefined) result.logPath = local.logPath
 
   return result

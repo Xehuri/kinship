@@ -62,8 +62,6 @@ describe('reset-all IPC', () => {
     state: 'stopped',
     enabled: false,
     running: false,
-    port: 18888,
-    panelUrl: 'http://127.0.0.1:18888/pc-config',
   }
 
   beforeEach(() => {

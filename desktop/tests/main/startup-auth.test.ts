@@ -8,7 +8,6 @@ function status(overrides: Partial<SensorStatus> = {}): SensorStatus {
     state: 'starting',
     enabled: true,
     running: false,
-    port: 18888,
     ...overrides,
   }
 }

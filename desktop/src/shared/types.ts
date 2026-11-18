@@ -138,8 +138,6 @@ export type SensorState =
   | 'stopped'
   | 'starting'
   | 'running'
-  | 'external'
-  | 'conflict'
   | 'runtime-missing'
   | 'crashed'
   | 'stopping'
@@ -149,7 +147,6 @@ export interface SensorStatus {
   enabled: boolean
   running: boolean
   loggedIn?: boolean
-  port: number
   instanceId?: string
   agentId?: string
   agentName?: string
@@ -158,7 +155,6 @@ export interface SensorStatus {
   lastEventAt?: string
   lastError?: string
   authError?: string
-  panelUrl?: string
   logPath?: string
 }
 
@@ -168,6 +164,117 @@ export interface SensorLoginTestResult {
   message: string
   authError?: string
   status: SensorStatus
+}
+
+export interface PreviewSourceState {
+  enabled: boolean
+  available: boolean
+  engine?: string
+  detail?: string
+}
+
+export type PreviewSourceKey = 'screen' | 'ocr' | 'apps' | 'clipboard' | 'activity'
+
+export interface PreviewStatus {
+  enabled: boolean
+  intervalSeconds: number
+  platform: string
+  privacy: string
+  sources: Record<PreviewSourceKey, PreviewSourceState>
+  counters: {
+    frames: number
+    skippedFrames: number
+    ocrTexts: number
+    clipboardItems: number
+    appEvents: number
+    activityMinutes: number
+  }
+  lastFrameAt?: string
+}
+
+export interface PreviewOcr {
+  engine: string
+  ms: number
+  lang: string
+  chars: number
+  truncated: boolean
+  text: string
+}
+
+export interface PreviewFrame {
+  id: string
+  ts: string
+  thumb: string
+  width: number
+  height: number
+  changeRatio: number
+  process: string
+  title: string
+  ocr: PreviewOcr | null
+}
+
+export interface PreviewFrames {
+  frames: PreviewFrame[]
+  total: number
+}
+
+export interface PreviewAppRow {
+  process: string
+  title: string
+  seconds: number
+  share: number
+}
+
+export interface PreviewAppEvent {
+  ts: string
+  process: string
+  title: string
+  seconds: number
+}
+
+export interface PreviewApps {
+  available: boolean
+  current: { process: string; title: string; seconds: number } | null
+  events: PreviewAppEvent[]
+  today: PreviewAppRow[]
+  totalSeconds: number
+}
+
+export interface PreviewClipboardItem {
+  id: string
+  ts: string
+  chars: number
+  truncated: boolean
+  text: string
+}
+
+export interface PreviewClipboard {
+  available: boolean
+  enabled: boolean
+  items: PreviewClipboardItem[]
+}
+
+export interface PreviewActivityBucket {
+  minute: string
+  activeSeconds: number
+}
+
+export interface PreviewActivity {
+  available: boolean
+  idleSeconds: number
+  minutes: PreviewActivityBucket[]
+}
+
+export interface PreviewConfigPatch {
+  enabled?: boolean
+  intervalSeconds?: number
+  sources?: Partial<Record<PreviewSourceKey, boolean>>
+}
+
+export interface PreviewFrameImage {
+  id: string
+  mime: string
+  base64: string
 }
 
 export interface LogFileView {

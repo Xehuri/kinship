@@ -2,7 +2,7 @@ import { X509Certificate } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { ipcMain, shell, type IpcMainInvokeEvent } from 'electron'
-import { DEFAULT_SENSOR_PORT, HEALTH_TIMEOUT_MS, LOG_DIRECTORY_NAME, LOG_FILENAME } from '../../shared/constants'
+import { HEALTH_TIMEOUT_MS, LOG_DIRECTORY_NAME, LOG_FILENAME } from '../../shared/constants'
 import { IPC } from '../../shared/ipc'
 import { selectableLayers } from '../../shared/network'
 import type {
@@ -18,7 +18,12 @@ import type {
   TransportConfig,
 } from '../../shared/types'
 import {
+  clampPreviewActivityMinutes,
+  clampPreviewAppsLimit,
+  clampPreviewClipboardLimit,
+  clampPreviewFramesLimit,
   isRecord,
+  normalizePreviewPatch,
   normalizeSensorPatch,
   validateNetworkConfig,
   validateSensorConfigPatch,
@@ -43,7 +48,6 @@ import {
   normalizeFingerprint,
   writeCaBundle,
 } from '../lib/tls'
-import { openSensorWindow } from '../windows/sensor-window'
 import { guardSettingsSender } from './sender-guard'
 import {
   assertCertificateTrustable,
@@ -304,8 +308,6 @@ function defaultSensorStatus(paths: SensorPaths): SensorStatus {
     state: 'stopped',
     enabled: false,
     running: false,
-    port: DEFAULT_SENSOR_PORT,
-    panelUrl: '',
     logPath: paths.logPath,
   }
 }
@@ -706,23 +708,46 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions): void {
     return { ok: true, data: result }
   })
 
-  register(IPC.SENSOR_PANEL_OPEN, async () => {
-    await supervisor.start()
-    const status = await supervisor.getStatus()
-    options.setLastStatus(status)
-    if (status.state === 'runtime-missing' || status.state === 'conflict') {
-      return {
-        ok: false,
-        error: status.lastError ?? 'PC 采集端不可用',
-        code: 'SENSOR_UNAVAILABLE',
-      }
+  register(IPC.PREVIEW_STATUS_GET, async () => ({
+    ok: true,
+    data: await supervisor.getPreviewStatus(),
+  }))
+
+  register(IPC.PREVIEW_CONFIG_SAVE, async (_event, ...args) => {
+    if (!isRecord(args[0])) {
+      return { ok: false, error: '预览配置无效', code: 'INVALID_INPUT' }
     }
-    openSensorWindow({
-      baseUrl: supervisor.getBaseUrl(),
-      parent: controller.getMainWindow() ?? undefined,
-    })
-    return { ok: true, data: undefined }
+    const patch = normalizePreviewPatch(args[0])
+    return { ok: true, data: await supervisor.savePreviewConfig(patch) }
   })
+
+  register(IPC.PREVIEW_FRAMES_GET, async (_event, ...args) => ({
+    ok: true,
+    data: await supervisor.getPreviewFrames(clampPreviewFramesLimit(args[0])),
+  }))
+
+  register(IPC.PREVIEW_FRAME_IMAGE_GET, async (_event, ...args) => {
+    const id = typeof args[0] === 'string' ? args[0].trim() : ''
+    if (id.length === 0 || id.length > 64) {
+      return { ok: false, error: '帧标识无效', code: 'INVALID_INPUT' }
+    }
+    return { ok: true, data: await supervisor.getPreviewFrameImage(id) }
+  })
+
+  register(IPC.PREVIEW_APPS_GET, async (_event, ...args) => ({
+    ok: true,
+    data: await supervisor.getPreviewApps(clampPreviewAppsLimit(args[0])),
+  }))
+
+  register(IPC.PREVIEW_CLIPBOARD_GET, async (_event, ...args) => ({
+    ok: true,
+    data: await supervisor.getPreviewClipboard(clampPreviewClipboardLimit(args[0])),
+  }))
+
+  register(IPC.PREVIEW_ACTIVITY_GET, async (_event, ...args) => ({
+    ok: true,
+    data: await supervisor.getPreviewActivity(clampPreviewActivityMinutes(args[0])),
+  }))
 
   register(IPC.LOGS_OPEN, async () => {
     const userData = controller.getUserDataDir()
