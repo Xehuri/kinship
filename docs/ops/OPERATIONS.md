@@ -119,7 +119,7 @@
 - 未登录时聊天界面显示演示对话 (`frontend/mobile/src/data/demoMessages.ts`)，登录后自动切换真实会话
 - 前端修改后需重新构建并原子替换 `frontend/mobile/dist/`；静态产物按请求读取，仅前端变更无需重启后端，后端代码/路由变更仍需重启后端
 - 顶部页边距：全面屏手机的状态栏会压住页面顶部悬浮控件（如全屏浮窗关闭按钮），设置页「外观 → 顶部页边距」可手动调节（`useTopInset.ts` → `--app-top-inset`，仅移动端生效；PC 端强制归零）
-- PC 采集端下载：设置页「设备」组（仅 PC 端显示）经一次性票据下载 `/api/pc-sensor/download`；exe 不入 git（`*.exe`/`dist/` 被忽略），服务端需先跑 `desktop/pc-sensor/build.bat`
+- PC 采集端已合并进桌面端：采集引擎作为桌面端子进程经 stdio JSON-RPC 驱动，**不再监听本机端口、不再有 `pc_config` 网页**；独立 `Kinship-PCSensor.exe` 与 `desktop/pc-sensor/build.bat` 已退役。后端 `/api/pc-sensor/download` 与 `pc_sensor.exe_path` 仍保留但已无产物可下载，属于待清理的遗留面
 - 新增后端路由后需重启后端才生效（用 `POST /api/screen/restart` 重启端点，勿按 PID 强杀）
 - 语音唤醒：生产唤醒词为「小贺同学」（**支持配置多个**，词表 `ai/data/wake_word/keywords.txt`；内核检测模型按内核解析链自解析，`audio.wake_word.model_dir` 仅随编码请求下发）；`audio.wake_word.enabled` 本地为 true，代码默认与 `config.example.yaml` 为 false（fail-safe）。两条检测路径：**服务端流式 KWS（在内核 `/v1/stream` 检测，命中经 `wakeup.hit` 帧桥回外层状态机；内核不可达=降级不唤醒）**，或**端侧 KWS**（App `local_kws_enabled`，命中后 `audio_start` 带 `local_hit=true` 并回填约 2 秒预滚，外层不做 KWS 解码直入声纹进门验证，App 侧自连接就绪起 5 秒未收到 `wake/start` 即兜底退出）
 - 音频上传频率与分段解耦：`data_collector` prefs `audio_segment_ms`（默认 60000，**固定分段时长**：App 端按此固定切段、不做语义切分，App 端不含 VAD 端点逻辑，语义连续性由后端无缝流负责）与 `audio_upload_batch_ms`（默认 600000 = 10 分钟，**只决定多久发一次**）相互独立；停止/中断/划后台或待上传累计达 30 分钟即立即上传

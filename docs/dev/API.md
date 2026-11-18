@@ -269,7 +269,9 @@ Auth column codes:
 | GET | `/api/ota/download` | Download the latest APK | bearer+query | Accepts a Bearer token, `?token=` or a download `?ticket=` |
 | GET | `/api/ota/info` | OTA server info | bearer | Version, size, hashes |
 
-## `pc_sensor_download.py` — 2 routes
+## `pc_sensor_download.py` — 2 routes（已废弃，待清理）
+
+> 独立 PC 采集端 exe 已退役（采集引擎并入桌面端，走 stdio），这两条路由与 `pc_sensor.exe_path` 不再有产物可下载。
 
 | Method | Path | Purpose | Auth | Notes |
 | --- | --- | --- | --- | --- |

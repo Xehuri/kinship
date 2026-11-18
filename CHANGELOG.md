@@ -6,6 +6,14 @@ Kinship / 知己文字品牌批（2026-10-24）：产品名、作者名与公开
 
 ### 新增
 
+- **PC 采集端并入桌面端：stdio JSON-RPC + 设置页数据预览（2026-11-18）**：按“桌面端单应用”重构——采集引擎作为桌面端内置子进程，双方改用 stdin/stdout 行分隔 JSON-RPC，**彻底放弃本机 HTTP 与 `pc_config` 网页**；数据预览做成桌面设置页分区，独立采集端 exe/托盘/网页退役。
+  - 引擎：新增 `desktop/pc-sensor/pc_sensor/ipc.py`（方法分发、`ready`/`status` 事件、16 MiB 单行上限、EOF 优雅退出、错误码 `unknown_method/invalid_params/internal`）；`pc_sensor_app.py` 只保留 `--stdio`（`--data-dir`、`--parent-pid`），删除 FastAPI/uvicorn/中间件/CSP/静态页/托盘/开机自启/`agent_token`；`config.json` 只保留 `instance_id`。
+  - 瘦身：运行时常驻从 85.5 MiB 降到 **75.5 MiB**（wheel 从 19 个减到 4 个：Pillow/psutil/mss/winsdk），`verify-pc-sensor-runtime.mjs` 同步删除 chart/托盘资产检查、下限 30 MiB；`stage-pc-sensor-runtime.mjs` 只复制 `app` 源码。
+  - 桌面主进程：新增 `sensor-rpc.ts`（按行解析、超时、退出 reject、事件）；`sensor-supervisor.ts` 重写为 spawn `--stdio` + `ready` 20 秒握手 + RPC 方法映射 + 退避重启，删除端口探测/接管（`port-pool.ts`、`sensor-probe.ts`、`sensor-window.ts` 删除）；新增 `sensor-preview.ts` 做 snake_case→camelCase 映射；新增 7 个预览 IPC 通道与 preload API；托盘与设置页删除「采集端面板」入口。
+  - 渲染层：设置页新增「数据预览」分区（`DataPreviewPanel.vue` + `useDataPreview.ts`）：隐私横幅、总开关/间隔/5 个源开关、采集状态、最新帧缩略图与同页灯箱、OCR 文本、应用时长占比、剪贴板、活跃度纯 CSS 柱状条；2 秒轮询且仅分区可见时运行，单接口失败只做卡片内行内提示；外部文本一律插值渲染（无 `v-html`）。
+  - 验证：`pytest` 222 passed / 7 skipped（HTTP 用例随端点删除）；桌面端 typecheck 通过、`vitest` 418 条通过；`xvfb-run playwright` 18 passed / 2 skipped（假采集端改为 stdio fixture 子进程，新增预览渲染与 camelCase 数据用例）；真实面用 Linux 下真实 Python 引擎 + 真实 `mss`/tesseract/剪贴板跑通 17/17 断言（设置页出现真实帧、OCR 文本、剪贴板；引擎无独占监听/网络 socket；生产形态无 Playwright 调试端口时进程树零监听端口；父进程退出后引擎自行退出）。
+  - 提交：`cf3ca0d`（引擎）、`8b25dfc`（桌面主进程/RPC/测试）、`7b3e407`（设置页数据预览分区），文档随本提交。
+
 - **PC 端本地数据预览（2026-11-18）**：参照 screenpipe 的采集思路，给 PC 采集端新增一小组“只在本机可见”的数据源，用于评估哪些数据值得送进 AI 处理；**这些数据不进入上报链路**，只在配置页预览。
   - 采集端新包 `desktop/pc-sensor/pc_sensor/preview/`：截屏（mss → Pillow 回退）+ 64×36 灰度变化检测、OCR 引擎链 Windows.Media.Ocr(`winsdk`) → `tesseract` 命令 → 未接入、剪贴板（Windows ctypes / Linux xclip 回退，sha1 去重）、输入活跃度（`GetLastInputInfo` 分钟桶）、前台应用时间线（切换与驻留时长）、内存环形缓冲与线程安全快照；配置独立存 `preview_config.json`。
   - 接口：新增 8 个需 Bearer 的 `/pc-sensor/preview/{status,config,frames,frame/{id},apps,clipboard,activity,export}`，沿用既有认证中间件，未认证一律 401；除认证外内部错误统一 HTTP 200 + `ok=false`。

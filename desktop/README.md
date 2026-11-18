@@ -8,13 +8,13 @@ Windows 桌面端（Electron 45），把现有 Web SPA 包成原生窗口，并�
 - 首次启动配置有序网络层（直连 / FRP），按顺序探测并选择第一个健康层；同一地址同时用于网页与 PC 采集端。
 - 内置 PC 采集端：随安装包携带 Python 3.11.9 运行时与固定版本 wheel，用户无需安装 Python；由桌面端启动、监管和回收。
 - PC 采集端同时是 SPA 的认证代理：桌面端读取采集端持有的后端 Token 并注入页面，实现自动登录与无刷新续期，不需要在 SPA 里重复登录。
-- 系统托盘常驻，提供主界面、服务器设置、采集端面板、重启采集端、日志目录和退出。
+- 系统托盘常驻，提供主界面、服务器设置、重启采集端、日志目录和退出。
 - 单实例锁：重复启动只会聚焦已有窗口。
 
 ## 窗口、菜单与主题
 
 - 只有一个 `BrowserWindow`：远程 SPA 占据窗口自身的 `webContents`，本地设置页是覆盖整个内容区的 `WebContentsView`；打开设置只切换视图显隐，窗口数量不变。
-- Windows 与 Linux 不显示默认的 File/Edit/View/Window 应用菜单；主窗口、设置视图与采集端面板都启用 `autoHideMenuBar`。托盘仍提供服务器设置、采集端面板、重启采集端与退出。macOS 保留系统标准菜单。
+- Windows 与 Linux 不显示默认的 File/Edit/View/Window 应用菜单；主窗口与设置视图都启用 `autoHideMenuBar`。托盘仍提供服务器设置、重启采集端与退出。macOS 保留系统标准菜单。
 - 主窗口跟随 SPA 的 `html[data-theme]`：`dark` 映射深色原生标题栏与 `#0d0d14` 背景，`light` 映射浅色与 `#f5f7fa`，`glacier` 映射浅色原生标题栏与 `#e8f4fc` 内容背景（原生边框按浅色处理，页面内容仍是冰川蓝）。
 - 主题由主进程向页面注入只读观察器读取，经 `console.log` 标记回传给主进程。远程主窗口仍无 preload、无 IPC，页面拿不到 Node/Electron API；页面理论上能伪造标记，影响仅限于窗口底色。
 - 窗口创建时按系统偏好选择 `#0d0d14` 或 `#f5f7fa`；SPA 初始化前不改写 `nativeTheme.themeSource`。
@@ -34,7 +34,7 @@ SPA 设置页的「系统设置」行仍使用 `axeuh://open-settings`，SPA 代
 桌面端不在自己手里保存后端密码或长期凭据，认证由 PC 采集端代理：
 
 1. PC 采集端用 `backend_token` 或账号密码完成一次后端认证，凭据与 Token 生命周期都归采集端管理。
-2. 桌面端用本机 `agent_token` 以 Bearer 方式请求采集端 `GET /pc-sensor/auth-token`，取得后端 Token 快照 `{ token, expires_in }`。
+2. 桌面端通过 stdio JSON-RPC `auth.token` 从采集引擎取得后端 Token 内存快照 `{ token, expires_in }`。
 3. 桌面端通过 `executeJavaScript` 向主窗口 SPA 注入脚本：写入 `localStorage.mobile_token`，并派发 `CustomEvent('axeuh-token-refresh', { detail: token })`。
 4. SPA 的 `useApi` 监听该事件，更新内存 Token、`localStorage` 与登录状态，页面不刷新、不重新登录。
 
@@ -42,7 +42,7 @@ SPA 设置页的「系统设置」行仍使用 `axeuh://open-settings`，SPA 代
 
 安全边界：
 
-- Token 只经本机回环 HTTP 与 `executeJavaScript` 传递，不写入 URL 查询串或 hash，不写入桌面端日志（日志最多记录 `expires_in`）。
+- Token 只经子进程 stdin/stdout 的 JSON-RPC 与 `executeJavaScript` 传递，不写入 URL 查询串或 hash，不写入桌面端日志（日志最多记录 `expires_in`）。
 - 该事件由桌面壳与 Android `WebTokenBridge` 共同派发（字符串 detail）；Android 在页面完成、回到前台、`auth_token` 变化时注入。
 - 采集端未登录或后端 Token 为空时桌面端不注入，SPA 仍按原有逻辑要求手动登录。
 
@@ -54,8 +54,8 @@ SPA 设置页的「系统设置」行仍使用 `axeuh://open-settings`，SPA 代
 | ---- | ---- |
 | 主窗口 | 唯一的 `BrowserWindow`，`webContents` 加载 `${server}/mobile/`，无 preload，`sandbox: true`、`contextIsolation: true`、`nodeIntegration: false`；导航限制在服务器 origin 内 |
 | 设置视图 | 同一窗口内的 `WebContentsView` 覆盖层，加载 `axeuh://bundle/index.html#/setup`、`#/settings`、`#/error`；唯一加载 preload 的 webContents，通过 `contextBridge` 暴露 IPC API |
-| PC 采集端子进程 | `python.exe pc_sensor_app.py --silent --no-tray --data-dir <userData>/pc-sensor --parent-pid <electron pid>`，由 `SensorSupervisor` 启动、探活、重启和停止；同时作为 SPA 的认证代理 |
-| 托盘 | 显示服务器主机与采集端状态，动作包括打开主界面、服务器设置、采集端面板、重启采集端、打开日志、退出 |
+| PC 采集引擎子进程 | `python.exe pc_sensor_app.py --stdio --data-dir <userData>/pc-sensor --parent-pid <electron pid>`，由 `SensorSupervisor` 启动、握手、重启和停止；与桌面端只经 stdin/stdout JSON-RPC 通讯（不监听端口），同时作为 SPA 的认证代理 |
+| 托盘 | 显示服务器主机与采集端状态，动作包括打开主界面、服务器设置、重启采集端、打开日志、退出 |
 
 设置视图按路由加载本地 Vue 应用。`axeuh://` 协议只在应用内注册，主窗口与设置视图共享同一个协议处理器，但只有设置视图获得 preload。退出时先停采集端，再执行窗口与会话清理，超时 8 秒。
 
@@ -74,7 +74,7 @@ SPA 设置页的「系统设置」行仍使用 `axeuh://open-settings`，SPA 代
 从旧版（`Axeuh-Health-Desktop-*`）升级：
 
 1. 安装新版后，旧的 `%LOCALAPPDATA%\Programs\Axeuh Health Desktop` 目录及其卸载项仍会保留。
-2. 运行 `powershell -ExecutionPolicy Bypass -File scripts\cleanup-legacy-install.ps1`（可先加 `-WhatIf` 预览），或手动卸载旧版，避免新旧两个 appId 同时运行、争用 PC 采集端口。
+2. 运行 `powershell -ExecutionPolicy Bypass -File scripts\cleanup-legacy-install.ps1`（可先加 `-WhatIf` 预览），或手动卸载旧版，避免新旧两个 appId 同时运行、争用单实例锁与通知。
 3. 脚本不读取也不删除 `%APPDATA%\Axeuh Health Desktop`；用户数据由新版继续使用。
 
 ## 首次启动
@@ -106,26 +106,25 @@ SPA 设置页的「系统设置」行仍使用 `axeuh://open-settings`，SPA 代
 
 ## PC 采集端
 
-桌面端内置的采集端与独立托盘版共用同一份 `desktop/pc-sensor/` 源码，但运行方式和数据目录不同。顶层独立 `pc-sensor/` 目录已移除，采集端源码的唯一真源是 `desktop/pc-sensor/`。
+桌面端的采集引擎源码唯一真源是 `desktop/pc-sensor/`。引擎由桌面端以内置子进程方式启动，两者只经 stdin/stdout 行分隔 JSON-RPC 通讯：**不监听本机端口、没有 `pc_config` 网页**。独立托盘版与 `Kinship-PCSensor.exe` 已退役。
 
 - 运行时：`resources/pc-sensor/runtime/`，Python 3.11.9 embeddable 包，版本与 SHA-256 固定在 `scripts/python-embed.lock.json`；依赖 wheel 固定在 `scripts/pc-sensor-requirements.txt`。
 - 源码：`resources/pc-sensor/app/`，由 `npm run stage:pc-sensor` 从仓库 `desktop/pc-sensor/` 复制。
 - 数据目录：`%APPDATA%\Axeuh Health Desktop\pc-sensor`，存放 `config.json`、`pc_sensor_config.json`、`pc-sensor.log`。
-- 无独立托盘：子进程以 `--no-tray` 运行，托盘菜单由桌面端统一提供。
+- 无独立托盘与网页：子进程只以 `--stdio` 运行，托盘与界面由桌面端提供。
 - 配置字段：服务器地址、用户名与密码或后端访问令牌、无人判定阈值、窗口追踪、无人检测、锁屏检测、`ssl_verify`、`ssl_ca_file`、`agent_id`、`agent_name`。密码使用 Windows DPAPI 加密保存，明文不落盘。
-- 启动与接管：默认使用端口 `18888`，被占用时在 `18889-18898` 内回退。发现同端口已有采集端时，先探活并比对 `instance_id`；匹配则接管为外部实例，不重复启动；不匹配则进入端口冲突状态并在设置页显示原因。
-- 认证代理：桌面端以 `agent_token` 调用本机 `GET /pc-sensor/auth-token` 取得后端 Token 快照，再注入 SPA 供其自动登录与续期。采集端只返回内存中的 Token，不写日志；桌面端不保存后端密码，也不把 Token 放进 URL。
-- 状态与测试：设置页顶部常驻采集端健康条，显示进程状态、服务器连接与登录失败原因；“测试登录”调用本机 `POST /pc-sensor/test-login`，不改变采集状态。
-- 本地数据预览（零上传）：采集端面板新增「数据预览」tab，展示屏幕帧缩略图、OCR 文本、前台应用时长、剪贴板与输入活跃度；这些数据只保存在采集端进程内存里，不进入上报队列、不落盘、不联网，导出 JSON 需在页面手动点击。数据源与配置见 [`pc-sensor/README.md`](pc-sensor/README.md) 的「本地数据预览（零上传）」。
+- 启动与就绪：桌面端 spawn 引擎后等待其 `ready` 事件（20 秒超时），之后按 `status` 事件与请求响应维护状态；异常退出按退避策略重启。没有端口、没有外部实例接管。
+- 认证代理：桌面端经 RPC `auth.token` 取得后端 Token 快照，再注入 SPA 供其自动登录与续期。引擎只返回内存中的 Token，不写日志；桌面端不保存后端密码，也不把 Token 放进 URL。
+- 状态与测试：设置页顶部常驻采集端健康条，显示进程状态、服务器连接与登录失败原因；“测试登录”走 RPC `sensor.test_login`，不改变采集状态。
+- 本地数据预览（零上传）：设置页新增「数据预览」分区，展示屏幕帧缩略图、OCR 文本、前台应用时长、剪贴板与输入活跃度，并可单独开关数据源；这些数据只保存在引擎进程内存里，不进入上报队列、不落盘、不联网。数据源与配置见 [`pc-sensor/README.md`](pc-sensor/README.md) 的「本地数据预览（零上传）」。
 - 日志：桌面端日志在 `<userData>/logs/desktop.log`，采集端日志在 `<userData>/pc-sensor/pc-sensor.log`。设置页“查看日志”通过 `startLogStream` 实时追加（初始快照最近 300 行，桌面端 / PC 采集端两个标签），支持自动跟随、暂停跟随、手动刷新与打开日志文件夹；关闭面板或窗口会停止订阅。两边都不记录 Token 明文。
 
 从独立托盘版迁移：
 
-1. 退出旧的 `Axeuh-PCSensor.exe` 或 `python pc_sensor_app.py`；新的独立产物为 `Kinship-PCSensor.exe`。
-2. 启动桌面端。它会尝试接管仍在运行且实例标识匹配的采集端，否则显示端口冲突。
-3. 不要长期同时运行独立托盘版和桌面端，二者会争用端口与采集状态。
+1. 退出旧的 `Kinship-PCSensor.exe` / `Axeuh-PCSensor.exe` / `python pc_sensor_app.py`（独立版已退役，不再提供下载与打包脚本）。
+2. 启动桌面端，它会启动内置引擎；设置页「数据预览」分区可查看本机采集结果。
 
-独立版的完整参数、配置字段和 HTTP API 见 [`pc-sensor/README.md`](pc-sensor/README.md)。
+引擎的启动参数、stdio 协议、配置字段见 [`pc-sensor/README.md`](pc-sensor/README.md)。
 
 ## 故障排查：缺少内置 PC 采集端运行时
 
@@ -207,8 +206,8 @@ desktop/
 │   ├── desktop-app.ts  启动编排、托盘、关闭到托盘
 │   ├── app-controller.ts 配置、服务器、证书预检、窗口生命周期
 │   ├── ipc/            IPC 注册与发送方校验
-│   ├── lib/            采集端监管、配置、TLS、端口、日志、窗口状态
-│   ├── windows/        主窗口、设置视图、采集端面板
+│   ├── lib/            采集引擎监管（stdio RPC）、配置、TLS、日志、窗口状态
+│   ├── windows/        主窗口、设置视图
 │   └── shell/          axeuh 协议、导航、权限、托盘、退出
 ├── src/preload/        preload，仅设置视图加载
 ├── src/renderer/       本地 Vue 应用（setup/settings/error）

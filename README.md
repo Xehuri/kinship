@@ -93,7 +93,6 @@ FastAPI 后端 8768（HTTP/HTTPS 同端口）
 | --- | --- |
 | `8768` | 后端（HTTP 与 HTTPS 同端口，由 `ssl.enabled` 决定协议） |
 | `5100` | Loom 助手宿主 |
-| `18888` | PC 感知采集器本地 HTTP |
 | `8000` | 本地 27B LLM（vLLM，按需） |
 | `8100` | MOSS serve（可选旁路，默认关闭，loopback） |
 | `8790` | 音频工作台（可选，本仓不含该工具；按需自备） |

@@ -93,8 +93,8 @@ Private or excluded from the public tree: the AI runtime directory (default `ai/
 | 上传音频无缝流/流式隔离 | `backend/services/audio_ingest_session.py` + `audio_ingest_registry.py` + `segment_channel.py`（按 `device_id` 维护虚拟连续流，时间连续即同一条流；逐帧静音切分委托内核 WS segment 模式，外层保留时间轴/水位/去重/holdback，通道故障整块冲刷降级——无缝流/直播流共享 `kernel_segment_session.py` 镜像降级基类）+ `routers/perception.py` 的 `_ingest_continuity`；隔离 `perception_store.save_audio(origin=...)` / `audio_analysis_pipeline.analyze_audio_file(origin=...)` |
 | TTS 设备路由      | `backend/services/device_channel_store.py` + `backend/routers/tts.py`；设备标识 `frontend/mobile/src/composables/useDeviceId.ts` / `app/.../util/DeviceId.kt` |
 | 顶部页边距调节    | `frontend/mobile/src/composables/useTopInset.ts` + `styles/variables.css`（`--app-top-inset`） |
-| PC 采集端下载     | `backend/routers/pc_sensor_download.py` + `frontend/mobile/src/api/downloads.ts`     |
-| Windows 桌面端 | `desktop/src/main/`（Electron 主进程/协议/托盘）+ `desktop/src/renderer/`（本地设置页）+ `desktop/pc-sensor/`（采集端源码）+ `desktop/resources/pc-sensor/`（构建期 staged 内置运行时，gitignored，由 `desktop/scripts/stage-pc-sensor-runtime.mjs` 生成） | `desktop/AGENTS.md` |
+| PC 采集端下载（废弃） | `backend/routers/pc_sensor_download.py` + `frontend/mobile/src/api/downloads.ts`；独立 exe 已退役，待清理 |
+| Windows 桌面端 | `desktop/src/main/`（Electron 主进程/协议/托盘，含 stdio 引擎监管与预览 IPC）+ `desktop/src/renderer/`（本地设置页，含「数据预览」分区）+ `desktop/pc-sensor/`（stdio 采集引擎源码）+ `desktop/resources/pc-sensor/`（构建期 staged 内置运行时，gitignored，由 `desktop/scripts/stage-pc-sensor-runtime.mjs` 生成） | `desktop/AGENTS.md` |
 | 私有→公开导出     | `tools/kinship_export/`（`cli.py export/verify`）+ `README.md`                     |
 | MOSS 深潜管线/门读数 | `tools/moss-shadow/`（watcher.py/merge.py/metrics.py/backfill_report.py/alerts.py）；watcher 由后端编排器托管为 `moss_watcher` 子进程（`moss.enabled=true` 时 spawn，旧 systemd `axeuh-moss-watch` 单元停用），vLLM serve 仍由独立 `axeuh-moss` 单元常驻；+ 现行方案与 P4 历史规格在私有侧维护（本仓不含 `moss-formalization-plan` / `moss-p4-formalization-spec`；该功能是可选旁路，默认关闭） |
 | 人耳基线/素材工作台 | 可选的本机工具，**本仓不含** `tools/audio-console/`（旧记录：:8790，标注 `state/annotations.jsonl`）；音频理解研究总纲在私有侧 `docs/archive/research/research-audio-understanding-2026-10-12.md`（不随公开树导出） |

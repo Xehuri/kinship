@@ -37,9 +37,6 @@ npm run icon           # 历史别名，等价于 npm run icons
 | `app/src/main/res/mipmap-xhdpi/ic_launcher.png` | 96x96 |
 | `app/src/main/res/mipmap-xxhdpi/ic_launcher.png` | 144x144 |
 | `app/src/main/res/mipmap-xxxhdpi/ic_launcher.png` | 192x192 |
-| `desktop/pc-sensor/assets/tray-icon-32.png` | 32x32 |
-| `desktop/pc-sensor/assets/tray-icon-64.png` | 64x64 |
-| `desktop/pc-sensor/assets/kinship-pc-sensor.ico` | 16/24/32/48/64/128/256 |
 
 生成流程固定：主源经 `buildRoundedSvg()` 裁剪为圆角卡片并输出派生 SVG；以 `density: 144` 渲染为 2048x2048，保留 alpha，再用 `lanczos2` 缩放到目标尺寸，PNG `compressionLevel: 9`。`.ico` 由同一批 PNG 经 `png-to-ico` 生成。全部 PNG 与 ICO 的圆角外区域保持透明，卡片内部保持不透明白/米色。
 

@@ -149,7 +149,7 @@ graph TB
 | Backend | `8768` | Public entry point (frpc maps the public `8768` to local `8768`); a single port serves HTTP and HTTPS (`ssl.enabled` decides the protocol); the Android app and the web UI connect here |
 | Loom assistant host | `127.0.0.1:5100` | Template-default assistant; when `ai_backend: loom` it runs as a child of `axeuh-health` (standalone `axeuh-loom.service` disabled/optional) |
 | dsh Kinship bridge (optional) | `127.0.0.1:18765` | Loopback HTTP/SSE bridge used when the optional dsh adapter is installed; this deployment currently runs it (`ai_backend: dsh`). dsh's own web port is chosen by that installation |
-| PC Sensor | `127.0.0.1:18888` | Local HTTP state collector (`desktop/pc-sensor/`); pushes idle/locked/foreground state to `/api/pc/sync` |
+| PC Sensor | none | Bundled stdio engine inside the desktop app (no local port, no web page); pushes idle/locked/foreground state to `/api/pc/sync` |
 | Local LLM (vLLM) | `127.0.0.1:8000` | Optional local model server (Qwen3.8-27B GPTQ-W4A16, TP=2); not required by the backend |
 | MOSS serve (vLLM) | `127.0.0.1:8100` | MOSS-Audio-4B fp8 on GPU 2 (3060 Ti); optional sidecar, off by default; loopback + `--max-num-seqs 1`; systemd `axeuh-moss` |
 | Audio console | `127.0.0.1:8790` | `tools/audio-console/` listening library and human-baseline annotation workbench |

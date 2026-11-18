@@ -184,16 +184,7 @@ Android 客户端，必须在仓库根执行，`app/` 内没有 `gradlew`：
 
 要求 JDK 17、Android SDK 36，构建机可访问 JitPack。App 的 `network_security_config.xml` 只信任系统证书，生产必须使用 CA 证书；自签证书不能靠浏览器接受一次解决。
 
-PC 采集器运行在 Windows，后端仍在 Ubuntu：
-
-```bat
-cd desktop\pc-sensor
-pip install -r requirements.txt
-pip install pyinstaller
-build.bat
-```
-
-产物 `desktop/pc-sensor/dist/Kinship-PCSensor.exe` 不入 git。后端用 `pc_sensor.exe_path` 指向它，设置页通过一次性票据下载 `/api/pc-sensor/download`。首次运行在 exe 同目录生成 `config.json` / `pc_sensor_config.json`，`server_url` 填 `https://<domain>:8768`，`backend_token` 用 `backend/config/auth.json` 里 `kind: service` 的长期 token。本地 API 默认 `127.0.0.1:18888`，不要改成 `0.0.0.0`。
+PC 采集已合并进 Windows 桌面端：采集引擎由桌面前端以 `--stdio` 启动，stdin/stdout JSON-RPC 通讯，**不监听本机端口、没有 `pc_config` 网页**。桌面端安装包已内置 Python 3.11.9 运行时与固定版本 wheel，用户无需安装 Python。旧流程（`pip install -r requirements.txt` + `build.bat` 产出独立 `Kinship-PCSensor.exe`、`pc_sensor.exe_path`、`/api/pc-sensor/download`）已退役，后端这两项属于待清理遗留面。`server_url` 与 `backend_token` 在桌面端设置页填写，`backend_token` 用 `backend/config/auth.json` 里 `kind: service` 的长期 token。
 
 ### 3.2 配置与凭据
 

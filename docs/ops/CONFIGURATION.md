@@ -328,11 +328,10 @@ Loaded by `backend/services/audio_config.py` (built-in defaults + `_deep_merge`,
 |-----|------|---------|-------------|
 | `ota.apk_dir` | str | `app/build/outputs/apk/debug` | APK build output directory (OTA distribution) |
 
-### `pc_sensor` — PC sensor download
+### `pc_sensor` — PC sensor download（已废弃）
 
-| Key | Type | Default | Description |
-|-----|------|---------|-------------|
-| `pc_sensor.exe_path` | str | `desktop/pc-sensor/dist/Kinship-PCSensor.exe` | Path to the Windows PC sensor executable served by the Settings page ("设备" group, PC only). The file is **not** in git (`*.exe` / `dist/` are ignored), so run `desktop/pc-sensor/build.bat` once. Also overridable via the `PC_SENSOR_EXE_PATH` environment variable. |
+> 独立 PC 采集端 exe 已退役：采集引擎并入 Windows 桌面端并以 stdio JSON-RPC 驱动（无本机端口、无网页）。`pc_sensor.exe_path` 与 `POST /api/pc-sensor/*` 暂无产物可下载，属于待清理的遗留面；桌面端安装包已内置运行时。
+
 
 ### `log` — Logging (deprecated)
 

@@ -596,22 +596,16 @@ Multi-word lists are configured in the Settings page: enter Chinese keywords (co
 - **End-side hit confirmation.** In on-device mode the App waits for the server's `wake/start` (voiceprint entry check) and aborts the stream if it does not arrive within 5 s of the WebSocket becoming ready (connection-setup time is not counted); this avoids an endless push when the speaker fails verification.
 - Entry-check thresholds come from `audio.wake_word.entry_score_cohort_ready` / `entry_score_no_cohort` (production tuned to 0.7 / 0.45 on 2026-09-15). `entry_threshold_ready` / `entry_threshold_cold` are accepted aliases for the same keys.
 
-### PC Sensor
+### PC Sensor (bundled stdio engine)
 
-A standalone service that runs on Windows and collects PC state:
+The PC collector is no longer a standalone service. It is an engine process bundled with the Windows desktop app:
 
-- System idle / locked state
-- Current foreground window title
+- Started by the desktop app as `<runtime>/python.exe <app>/pc_sensor_app.py --stdio --data-dir <dir> --parent-pid <pid>`
+- Talks to the desktop over newline-delimited JSON-RPC on stdin/stdout — **no local HTTP port, no `pc_config` web page**
+- Collects foreground window / idle / screen-lock state and pushes it to `/api/pc/sync`
+- Also hosts the local-only data preview sources (screen frames + OCR, clipboard, input activity, app timeline); this preview data never leaves the machine
 
-```bash
-cd desktop/pc-sensor
-pip install -r requirements.txt
-python pc_sensor_app.py
-```
-
-PC Sensor configuration is in `desktop/pc-sensor/config.json`. The `agent_token` is used for API authentication, including `GET /pc-sensor/auth-token`, which the desktop shell calls to obtain the backend token for SPA auto-login. The endpoint returns only an in-memory snapshot and never logs the token.
-
-> Note: the PC Sensor has no user-facing screenshot, file-operation, or command APIs. It only collects foreground window, idle, and screen-lock state; `tasklist` is invoked internally for lock detection.
+The standalone `Kinship-PCSensor.exe`, its tray app, and `build.bat` are retired. Configuration is written by the desktop app into the sensor data directory (`%APPDATA%\Axeuh Health Desktop\pc-sensor`); see [`desktop/README.md`](../../desktop/README.md).
 
 ### Windows Desktop App
 
@@ -619,13 +613,13 @@ The optional Windows desktop app bundles the PC sensor and opens the web UI at `
 
 The app uses a **single window**: the remote SPA owns the window's web contents, and the local setup/settings/error page is a `WebContentsView` overlay inside the same window. Opening settings does not create a second window, and "return to main" only hides the overlay. The SPA's system settings row uses `axeuh://open-settings`: Android opens the Android settings screen, while the desktop main window intercepts the same scheme and shows the local settings view at `#/settings` in place. The SPA code path is unchanged.
 
-**Credentials and auto-login.** The PC sensor is the authentication broker. Once it has authenticated with a backend token or account credentials, the desktop shell requests `GET /pc-sensor/auth-token` with the local Bearer `agent_token`, injects the returned token into the SPA (`localStorage.mobile_token`) via `executeJavaScript`, and fires `CustomEvent('axeuh-token-refresh', { detail: token })`. The SPA updates its in-memory token, storage, and login state in place, so there is no page reload and no second login. The shell syncs on page load and then polls, injecting only when the token changes. The desktop shell never places tokens in URLs or logs. Android now uses the same event through `WebTokenBridge`: on page finish, resume, and `auth_token` changes it injects the token into the SPA; the Android bootstrap URL may carry the token once and the SPA strips it immediately. Android does not log the token. See [android-webview-token-bridge-2026-10-25.md](../dev/android-webview-token-bridge-2026-10-25.md).
+**Credentials and auto-login.** The PC sensor is the authentication broker. Once it has authenticated with a backend token or account credentials, the desktop shell requests the token over the stdio JSON-RPC method `auth.token`, injects it into the SPA (`localStorage.mobile_token`) via `executeJavaScript`, and fires `CustomEvent('axeuh-token-refresh', { detail: token })`. The SPA updates its in-memory token, storage, and login state in place, so there is no page reload and no second login. The shell syncs on page load and then polls, injecting only when the token changes. The desktop shell never places tokens in URLs or logs. Android now uses the same event through `WebTokenBridge`: on page finish, resume, and `auth_token` changes it injects the token into the SPA; the Android bootstrap URL may carry the token once and the SPA strips it immediately. Android does not log the token. See [android-webview-token-bridge-2026-10-25.md](../dev/android-webview-token-bridge-2026-10-25.md).
 
 1. Download and run `Kinship-Desktop-Setup-<version>-x64.exe`, or use the portable exe if you do not want an install. The build is unsigned, so Windows SmartScreen may ask for confirmation.
 2. On first run, enter the server origin (protocol, host, and port, with no path), test the connection, and trust the certificate if it is self-signed. Then configure the PC sensor credentials; the same credentials drive both sensor uploads and SPA auto-login.
-3. Do not run the standalone tray app at the same time. The desktop app starts its own sensor instance; if it finds a running instance with a matching identity it adopts it, otherwise it reports a port conflict.
+3. The desktop app starts its own bundled sensor engine. There is no port to conflict over and no separate tray app to run; the settings page's「数据预览」section shows the locally collected screen/OCR/activity data (in memory only, never uploaded).
 
-> **Upgrading from a pre-rebrand build.** The old `%LOCALAPPDATA%\Programs\Axeuh Health Desktop` install directory and its uninstall entry remain after installing the new version. Run `desktop/scripts/cleanup-legacy-install.ps1` (or uninstall the old version manually) so two app identities do not compete for the PC sensor port. User data in `%APPDATA%\Axeuh Health Desktop` is kept and reused by the new app.
+> **Upgrading from a pre-rebrand build.** The old `%LOCALAPPDATA%\Programs\Axeuh Health Desktop` install directory and its uninstall entry remain after installing the new version. Run `desktop/scripts/cleanup-legacy-install.ps1` (or uninstall the old version manually) so two app identities do not compete for the tray and single-instance lock. User data in `%APPDATA%\Axeuh Health Desktop` is kept and reused by the new app.
 
 > **Missing bundled PC sensor runtime.** If saving settings reports `缺少内置 PC 采集端运行时` with a `%TEMP%\<random>\resources\pc-sensor\runtime\python.exe` path, the portable build's self-extraction was blocked or the file was quarantined by antivirus. Prefer the NSIS installer (stable install directory), or extract the zip into a local folder instead of running it from the archive or a temporary directory, and add the app folder to the antivirus whitelist. New portable builds extract to `%TEMP%\KinshipDesktop`. The app also checks `%APPDATA%\Axeuh Health Desktop\pc-sensor-runtime`, `%LOCALAPPDATA%\Programs\Kinship Desktop\resources\pc-sensor`, `%LOCALAPPDATA%\Programs\Axeuh Health Desktop\resources\pc-sensor`, and `AXEUH_PC_SENSOR_ROOT`. The sensor configuration is saved even when the runtime is missing; install or repair the runtime and restart the desktop app.
 
