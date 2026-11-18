@@ -44,13 +44,15 @@ export class SensorRpcError extends Error {
   }
 }
 
-type SensorRpcEventName = 'ready' | 'status' | 'exit'
+type SensorRpcEventName = 'ready' | 'status' | 'exit' | 'preview.frame'
 type SensorRpcEventListener = (data: unknown) => void
 
 export interface SensorRpcEventPayloadMap {
   ready: SensorReadyEvent
   status: Record<string, unknown>
   exit: SensorExitEvent
+  /** 引擎每次成功存入一帧后推送的摘要（snake_case 原始字段，由 supervisor 映射）。 */
+  'preview.frame': Record<string, unknown>
 }
 
 interface PendingRequest {
@@ -296,7 +298,12 @@ export class SensorRpcClient {
   }
 
   private dispatch(event: string, data: unknown): void {
-    if (event !== 'ready' && event !== 'status' && event !== 'exit') {
+    if (
+      event !== 'ready' &&
+      event !== 'status' &&
+      event !== 'exit' &&
+      event !== 'preview.frame'
+    ) {
       this.log.debug?.('忽略未知的采集引擎事件', { event })
       return
     }
@@ -313,7 +320,7 @@ export class SensorRpcClient {
       const record = isRecord(data) ? data : {}
       payload = { reason: readString(record['reason']) } satisfies SensorExitEvent
     } else if (!isRecord(data)) {
-      this.log.warn('忽略格式不正确的采集引擎 status 事件')
+      this.log.warn('忽略格式不正确的采集引擎事件数据', { event })
       return
     }
 

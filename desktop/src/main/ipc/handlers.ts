@@ -22,8 +22,12 @@ import {
   clampPreviewAppsLimit,
   clampPreviewClipboardLimit,
   clampPreviewFramesLimit,
+  clampPreviewHistoryLimit,
+  clampPreviewWindowsLimit,
   isRecord,
+  normalizePreviewFrameId,
   normalizePreviewPatch,
+  normalizePreviewUiaTestOptions,
   normalizeSensorPatch,
   validateNetworkConfig,
   validateSensorConfigPatch,
@@ -734,6 +738,29 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions): void {
     return { ok: true, data: await supervisor.getPreviewFrameImage(id) }
   })
 
+  register(IPC.PREVIEW_HISTORY_GET, async (_event, ...args) => ({
+    ok: true,
+    data: await supervisor.requestPreviewHistory(clampPreviewHistoryLimit(args[0])),
+  }))
+
+  register(IPC.PREVIEW_FRAME_GET, async (_event, ...args) => {
+    const id = normalizePreviewFrameId(args[0])
+    if (id === null) {
+      return { ok: false, error: '帧标识无效', code: 'INVALID_INPUT' }
+    }
+    return { ok: true, data: await supervisor.requestPreviewFrame(id) }
+  })
+
+  register(IPC.PREVIEW_CAPTURE_NOW, async () => ({
+    ok: true,
+    data: await supervisor.requestPreviewCapture(),
+  }))
+
+  register(IPC.PREVIEW_WINDOWS_GET, async (_event, ...args) => ({
+    ok: true,
+    data: await supervisor.requestPreviewWindows(clampPreviewWindowsLimit(args[0])),
+  }))
+
   register(IPC.PREVIEW_APPS_GET, async (_event, ...args) => ({
     ok: true,
     data: await supervisor.getPreviewApps(clampPreviewAppsLimit(args[0])),
@@ -749,9 +776,9 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions): void {
     data: await supervisor.getPreviewActivity(clampPreviewActivityMinutes(args[0])),
   }))
 
-  register(IPC.PREVIEW_UIA_TEST, async () => ({
+  register(IPC.PREVIEW_UIA_TEST, async (_event, ...args) => ({
     ok: true,
-    data: await supervisor.testPreviewUia(),
+    data: await supervisor.testPreviewUia(normalizePreviewUiaTestOptions(args[0])),
   }))
 
   register(IPC.LOGS_OPEN, async () => {

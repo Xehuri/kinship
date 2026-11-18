@@ -189,6 +189,42 @@ describe('SensorRpcClient events', () => {
     expect(ready).toHaveLength(1)
   })
 
+  it('dispatches preview.frame events with the raw summary record', async () => {
+    const harness = createHarness()
+    const payloads: Record<string, unknown>[] = []
+    const off = harness.client.on('preview.frame', (data) => payloads.push(data))
+
+    harness.push(
+      JSON.stringify({ event: 'preview.frame', data: { id: 'f1', text_chars: 12 } }),
+    )
+    await harness.flush()
+
+    expect(payloads).toEqual([{ id: 'f1', text_chars: 12 }])
+
+    off()
+    harness.push(JSON.stringify({ event: 'preview.frame', data: { id: 'f2' } }))
+    await harness.flush()
+    expect(payloads).toHaveLength(1)
+  })
+
+  it('ignores unknown events and malformed preview.frame payloads', async () => {
+    const harness = createHarness()
+    const payloads: Record<string, unknown>[] = []
+    harness.client.on('preview.frame', (data) => payloads.push(data))
+
+    harness.push(JSON.stringify({ event: 'preview.frame', data: 'nope' }))
+    harness.push(JSON.stringify({ event: 'preview.mystery', data: { id: 'x' } }))
+    await harness.flush()
+
+    expect(payloads).toEqual([])
+    expect(
+      harness.logged.some((line) => line.startsWith('debug:忽略未知的采集引擎事件')),
+    ).toBe(true)
+    expect(
+      harness.logged.some((line) => line.startsWith('warn:忽略格式不正确的采集引擎事件数据')),
+    ).toBe(true)
+  })
+
   it('rejects every pending request when stdout closes and emits exit once', async () => {
     const harness = createHarness()
     const exits: string[] = []

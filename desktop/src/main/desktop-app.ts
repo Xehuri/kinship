@@ -2,7 +2,7 @@ import { join } from 'node:path'
 import { app, type BrowserWindow, type Tray, type WebContents } from 'electron'
 import { LOG_DIRECTORY_NAME, LOG_FILENAME } from '../shared/constants'
 import { IPC } from '../shared/ipc'
-import type { SensorStatus } from '../shared/types'
+import type { PreviewFrameSummary, SensorStatus } from '../shared/types'
 import { AppController, type SpaAccessResult } from './app-controller'
 import { registerIpcHandlers } from './ipc/handlers'
 import { LogStreamService } from './lib/log-stream'
@@ -92,6 +92,9 @@ export class DesktopApp {
       getTlsPolicy: () => controller.getSensorTlsPolicy(),
       onStatus: (status) => {
         this.handleStatus(status)
+      },
+      onPreviewFrame: (payload) => {
+        this.handlePreviewFrame(payload)
       },
       logger: {
         info: (message, fields) => logger.info(message, fields),
@@ -239,6 +242,15 @@ export class DesktopApp {
     const settings = controller.getSettingsWebContents()
     if (settings === null || settings.isDestroyed()) return
     settings.send(IPC.STATUS_CHANGED, status)
+  }
+
+  /** 引擎成功存入一帧后把摘要推给设置视图（实时追加；数据只在本机内存）。 */
+  private handlePreviewFrame(payload: PreviewFrameSummary): void {
+    const controller = this.controller
+    if (controller === null) return
+    const settings = controller.getSettingsWebContents()
+    if (settings === null || settings.isDestroyed()) return
+    settings.send(IPC.PREVIEW_EVENT, payload)
   }
 
   private exposeQaBridge(supervisor: SensorSupervisor): void {

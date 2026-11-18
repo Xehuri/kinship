@@ -11,6 +11,7 @@ import type {
   PreviewConfigPatch,
   PreviewOcrEngineId,
   PreviewSourceKey,
+  PreviewUiaTestOptions,
   SensorConfigPatch,
   TransportConfig,
   TransportMode,
@@ -438,7 +439,7 @@ export function normalizeSensorPatch(value: unknown): SensorConfigPatch {
 }
 
 // 预览配置只接受契约字段：enabled、intervalSeconds、minIntervalSeconds、captureMode、
-// ocrEngine、ocrLang、ocrScale、privacySkipProcesses、sources；其余键一律丢弃。
+// maxFrames、ocrEngine、ocrLang、ocrScale、privacySkipProcesses、sources；其余键一律丢弃。
 const PREVIEW_SOURCE_KEYS: readonly PreviewSourceKey[] = [
   'screen',
   'ocr',
@@ -463,6 +464,9 @@ const MAX_PREVIEW_INTERVAL_SECONDS = 3600
 // 软触发去抖窗口（契约 v2：1..60 秒）
 const MIN_PREVIEW_MIN_INTERVAL_SECONDS = 1
 const MAX_PREVIEW_MIN_INTERVAL_SECONDS = 60
+// 保留帧数（环形缓冲容量，1..60；引擎侧同名配置 `max_frames`）
+const MIN_PREVIEW_MAX_FRAMES = 1
+const MAX_PREVIEW_MAX_FRAMES = 60
 // OCR 放大倍率（契约 v2：0..3，0 表示引擎默认）
 const MIN_PREVIEW_OCR_SCALE = 0
 const MAX_PREVIEW_OCR_SCALE = 3
@@ -477,6 +481,17 @@ const DEFAULT_PREVIEW_CLIPBOARD_LIMIT = 20
 const MAX_PREVIEW_CLIPBOARD_LIMIT = 100
 const DEFAULT_PREVIEW_ACTIVITY_MINUTES = 60
 const MAX_PREVIEW_ACTIVITY_MINUTES = 1440
+// 采集历史：引擎侧默认 30、clamp 1..60（契约 §1.1）
+const DEFAULT_PREVIEW_HISTORY_LIMIT = 30
+const MAX_PREVIEW_HISTORY_LIMIT = 60
+// 窗口枚举：引擎侧默认 20、clamp 1..50（契约 §1.4）
+const DEFAULT_PREVIEW_WINDOWS_LIMIT = 20
+const MAX_PREVIEW_WINDOWS_LIMIT = 50
+// 帧标识：引擎生成的非空短字符串（与帧图通道保持一致的上限）
+const MAX_PREVIEW_FRAME_ID_LENGTH = 64
+// UIA 单次读取返回的节点上限（引擎侧 UIA_TEST_NODE_LIMIT_MAX=200，默认 40）
+const MIN_PREVIEW_UIA_ELEMENTS = 1
+const MAX_PREVIEW_UIA_ELEMENTS = 200
 
 export function normalizePreviewPatch(value: unknown): PreviewConfigPatch {
   if (!isRecord(value)) return {}
@@ -506,6 +521,15 @@ export function normalizePreviewPatch(value: unknown): PreviewConfigPatch {
   const captureMode = value.captureMode
   if (typeof captureMode === 'string' && PREVIEW_CAPTURE_MODES.has(captureMode)) {
     patch.captureMode = captureMode as PreviewCaptureMode
+  }
+
+  const maxFrames = value.maxFrames
+  if (typeof maxFrames === 'number' && Number.isFinite(maxFrames)) {
+    const rounded = Math.round(maxFrames)
+    patch.maxFrames = Math.min(
+      MAX_PREVIEW_MAX_FRAMES,
+      Math.max(MIN_PREVIEW_MAX_FRAMES, rounded),
+    )
   }
 
   const ocrEngine = value.ocrEngine
@@ -570,6 +594,49 @@ export function clampPreviewActivityMinutes(value: unknown): number {
     MAX_PREVIEW_ACTIVITY_MINUTES,
     DEFAULT_PREVIEW_ACTIVITY_MINUTES,
   )
+}
+
+/** `axeuh:preview:history:get` 的 limit：默认 30，clamp 1..60。 */
+export function clampPreviewHistoryLimit(value: unknown): number {
+  return clampInteger(value, 1, MAX_PREVIEW_HISTORY_LIMIT, DEFAULT_PREVIEW_HISTORY_LIMIT)
+}
+
+/** `axeuh:preview:windows:get` 的 limit：默认 20，clamp 1..50。 */
+export function clampPreviewWindowsLimit(value: unknown): number {
+  return clampInteger(value, 1, MAX_PREVIEW_WINDOWS_LIMIT, DEFAULT_PREVIEW_WINDOWS_LIMIT)
+}
+
+/** 帧标识：去掉首尾空白后必须是非空短字符串，否则返回 null（调用方回 INVALID_INPUT）。 */
+export function normalizePreviewFrameId(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const id = value.trim()
+  if (id.length === 0 || id.length > MAX_PREVIEW_FRAME_ID_LENGTH) return null
+  return id
+}
+
+/**
+ * `axeuh:preview:uia-test` 的可选入参：hwnd 必须是非负整数（0 = 前台窗口），
+ * maxElements 取整后 clamp 1..2000。非法值一律丢弃（旧调用方不传参 = 旧行为）。
+ */
+export function normalizePreviewUiaTestOptions(value: unknown): PreviewUiaTestOptions {
+  if (!isRecord(value)) return {}
+  const options: PreviewUiaTestOptions = {}
+
+  const hwnd = value.hwnd
+  if (typeof hwnd === 'number' && Number.isInteger(hwnd) && hwnd >= 0) {
+    options.hwnd = hwnd
+  }
+
+  const maxElements = value.maxElements
+  if (typeof maxElements === 'number' && Number.isFinite(maxElements)) {
+    const rounded = Math.round(maxElements)
+    options.maxElements = Math.min(
+      MAX_PREVIEW_UIA_ELEMENTS,
+      Math.max(MIN_PREVIEW_UIA_ELEMENTS, rounded),
+    )
+  }
+
+  return options
 }
 
 function clampInteger(value: unknown, min: number, max: number, fallback: number): number {

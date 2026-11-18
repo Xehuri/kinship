@@ -1,6 +1,11 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import {
+  clampPreviewHistoryLimit,
+  clampPreviewWindowsLimit,
+  normalizePreviewFrameId,
+  normalizePreviewPatch,
+  normalizePreviewUiaTestOptions,
   resolveTransportServerUrl,
   validateSensorConfigPatch,
   validateServerUrlInput,
@@ -227,5 +232,59 @@ describe('resolveTransportServerUrl', () => {
         ' https://server.example ',
       ),
     ).toBe('https://server.example')
+  })
+})
+
+describe('preview IPC input normalizers', () => {
+  it('clamps the history limit to 1..60 with a default of 30', () => {
+    expect(clampPreviewHistoryLimit(undefined)).toBe(30)
+    expect(clampPreviewHistoryLimit('20')).toBe(30)
+    expect(clampPreviewHistoryLimit(0)).toBe(1)
+    expect(clampPreviewHistoryLimit(-5)).toBe(1)
+    expect(clampPreviewHistoryLimit(999)).toBe(60)
+    expect(clampPreviewHistoryLimit(12.6)).toBe(13)
+  })
+
+  it('clamps the window limit to 1..50 with a default of 20', () => {
+    expect(clampPreviewWindowsLimit(undefined)).toBe(20)
+    expect(clampPreviewWindowsLimit(0)).toBe(1)
+    expect(clampPreviewWindowsLimit(999)).toBe(50)
+    expect(clampPreviewWindowsLimit(8)).toBe(8)
+  })
+
+  it('accepts only non-empty short frame ids', () => {
+    expect(normalizePreviewFrameId(' f1 ')).toBe('f1')
+    expect(normalizePreviewFrameId('')).toBeNull()
+    expect(normalizePreviewFrameId('   ')).toBeNull()
+    expect(normalizePreviewFrameId(42)).toBeNull()
+    expect(normalizePreviewFrameId(null)).toBeNull()
+    expect(normalizePreviewFrameId('x'.repeat(65))).toBeNull()
+  })
+
+  it('normalizes the optional UIA test options', () => {
+    expect(normalizePreviewUiaTestOptions(undefined)).toEqual({})
+    expect(normalizePreviewUiaTestOptions('nope')).toEqual({})
+    expect(normalizePreviewUiaTestOptions({ hwnd: 0, maxElements: 20 })).toEqual({
+      hwnd: 0,
+      maxElements: 20,
+    })
+    // hwnd 必须是非负整数，非法值直接丢弃（回落到前台窗口）
+    expect(normalizePreviewUiaTestOptions({ hwnd: -1 })).toEqual({})
+    expect(normalizePreviewUiaTestOptions({ hwnd: 1.5 })).toEqual({})
+    expect(normalizePreviewUiaTestOptions({ hwnd: '1234' })).toEqual({})
+    // maxElements 取整并 clamp 1..200（引擎侧 UIA_TEST_NODE_LIMIT_MAX）
+    expect(normalizePreviewUiaTestOptions({ maxElements: 0 })).toEqual({ maxElements: 1 })
+    expect(normalizePreviewUiaTestOptions({ maxElements: 99999 })).toEqual({
+      maxElements: 200,
+    })
+    expect(normalizePreviewUiaTestOptions({ maxElements: 12.4 })).toEqual({ maxElements: 12 })
+  })
+
+  it('whitelists maxFrames in the preview patch and clamps it to 1..60', () => {
+    expect(normalizePreviewPatch({ maxFrames: 12, unknown: true })).toEqual({ maxFrames: 12 })
+    expect(normalizePreviewPatch({ maxFrames: 0 })).toEqual({ maxFrames: 1 })
+    expect(normalizePreviewPatch({ maxFrames: 999 })).toEqual({ maxFrames: 60 })
+    expect(normalizePreviewPatch({ maxFrames: 20.6 })).toEqual({ maxFrames: 21 })
+    expect(normalizePreviewPatch({ maxFrames: 'lots' })).toEqual({})
   })
 })

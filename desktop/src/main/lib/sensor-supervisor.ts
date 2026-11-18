@@ -6,12 +6,18 @@ import { SENSOR_SHUTDOWN_TIMEOUT_MS, SENSOR_START_TIMEOUT_MS } from '../../share
 import type {
   PreviewActivity,
   PreviewApps,
+  PreviewCaptureResult,
   PreviewClipboard,
   PreviewConfigPatch,
+  PreviewFrameDetail,
   PreviewFrameImage,
   PreviewFrames,
+  PreviewFrameSummary,
+  PreviewHistory,
   PreviewStatus,
   PreviewUiaSnapshot,
+  PreviewUiaTestOptions,
+  PreviewWindows,
   SensorConfigPatch,
   SensorConfigView,
   SensorLoginTestResult,
@@ -46,11 +52,16 @@ import type { SensorPaths } from './sensor-paths'
 import {
   mapPreviewActivity,
   mapPreviewApps,
+  mapPreviewCaptureResult,
   mapPreviewClipboard,
+  mapPreviewEventPayload,
+  mapPreviewFrameDetail,
   mapPreviewFrameImage,
   mapPreviewFrames,
+  mapPreviewHistory,
   mapPreviewStatus,
   mapPreviewUia,
+  mapPreviewWindows,
   toPreviewConfigPatch,
 } from './sensor-preview'
 import { SensorRpcClient, SensorRpcError } from './sensor-rpc'
@@ -75,6 +86,8 @@ export interface SensorSupervisorOptions {
   readonly spawnFn?: typeof spawn
   readonly logger?: SensorSupervisorLogger
   readonly onStatus?: (status: SensorStatus) => void
+  /** 引擎成功存入一帧后的实时摘要（用于设置页“数据预览”的实时更新）。 */
+  readonly onPreviewFrame?: (payload: PreviewFrameSummary) => void
   readonly getServerUrl?: () => string
   readonly getTransport?: () => TransportConfig
   readonly getTlsPolicy?: () => SensorTlsPolicy
@@ -99,9 +112,18 @@ const AUTH_TOKEN_TIMEOUT_MS = 5000
 const TEST_LOGIN_TIMEOUT_MS = 25000
 const PREVIEW_REQUEST_TIMEOUT_MS = 8000
 const PREVIEW_IMAGE_TIMEOUT_MS = 16000
-// UIA 树遍历可能要 1-8 秒（首次还要初始化 COM），给足超时预算避免误判超时。
+// 引擎单次读树硬超时 1.5 秒（超时丢本次、worker 标 stale 下次重建），首次还要初始化 COM；
+// 这里给 20 秒预算，避免把引擎的正常超时结果误判成 IPC 超时。
 export const PREVIEW_UIA_TIMEOUT_MS = 20000
+// 单帧详情带缩略图 base64（可能几百 KB），按帧图通道的预算给足。
+export const PREVIEW_FRAME_TIMEOUT_MS = 20000
+// 窗口枚举要走一次 UIA/Win32 遍历，但比读树轻，10 秒足够。
+export const PREVIEW_WINDOWS_TIMEOUT_MS = 10000
+// 立即采集会串行做截屏 + 文本提取，最坏情况接近一次 UIA 读取。
+export const PREVIEW_CAPTURE_TIMEOUT_MS = 20000
 const DEFAULT_PREVIEW_FRAMES_LIMIT = 10
+const DEFAULT_PREVIEW_HISTORY_LIMIT = 30
+const DEFAULT_PREVIEW_WINDOWS_LIMIT = 20
 const DEFAULT_PREVIEW_APPS_LIMIT = 10
 const DEFAULT_PREVIEW_CLIPBOARD_LIMIT = 20
 const DEFAULT_PREVIEW_ACTIVITY_MINUTES = 60
@@ -426,6 +448,7 @@ export class SensorSupervisor {
       this.handleChildGone(event.reason, generation)
     })
     rpc.on('status', (data) => this.handleStatusEvent(data, generation))
+    rpc.on('preview.frame', (data) => this.handlePreviewEvent(data, generation))
 
     child.once('error', (error) => {
       this.handleChildGone(`采集端进程错误：${error.message}`, generation)
@@ -493,6 +516,20 @@ export class SensorSupervisor {
     if (typeof data['enabled'] === 'boolean') this.enabled = data['enabled']
     this.lastError = undefined
     this.emitStatus()
+  }
+
+  /** 引擎推送的 `preview.frame`：映射成共享摘要后转给桌面端广播回调。 */
+  private handlePreviewEvent(data: Record<string, unknown>, generation: number): void {
+    if (generation !== this.childGeneration) return
+    if (!isRunningState(this.state)) return
+    if (this.stopping || this.disposed) return
+    const callback = this.options.onPreviewFrame
+    if (callback === undefined) return
+    try {
+      callback(mapPreviewEventPayload(data))
+    } catch (error) {
+      this.log.warn('预览帧事件广播失败', { error: errorMessage(error) })
+    }
   }
 
   private async refreshStatus(): Promise<void> {
@@ -816,6 +853,36 @@ export class SensorSupervisor {
     return mapPreviewFrames(await this.requestPreview('preview.frames', { limit }))
   }
 
+  /** 采集历史（只有摘要，轻量；用于列表与兜底轮询）。 */
+  async requestPreviewHistory(
+    limit = DEFAULT_PREVIEW_HISTORY_LIMIT,
+  ): Promise<PreviewHistory> {
+    return mapPreviewHistory(await this.requestPreview('preview.history', { limit }))
+  }
+
+  /** 单帧完整记录（含缩略图/正文/OCR/元素表）。 */
+  async requestPreviewFrame(id: string): Promise<PreviewFrameDetail> {
+    return mapPreviewFrameDetail(
+      await this.requestPreview('preview.frame', { id }, PREVIEW_FRAME_TIMEOUT_MS),
+    )
+  }
+
+  /** 立即采集一帧（trigger 固定 manual）；ok=false 是业务原因，不当异常抛。 */
+  async requestPreviewCapture(): Promise<PreviewCaptureResult> {
+    return mapPreviewCaptureResult(
+      await this.requestPreview('preview.capture', {}, PREVIEW_CAPTURE_TIMEOUT_MS),
+    )
+  }
+
+  /** 枚举可读取的顶层窗口（供“选择窗口…”。非 Windows 返回 available=false）。 */
+  async requestPreviewWindows(
+    limit = DEFAULT_PREVIEW_WINDOWS_LIMIT,
+  ): Promise<PreviewWindows> {
+    return mapPreviewWindows(
+      await this.requestPreview('preview.windows', { limit }, PREVIEW_WINDOWS_TIMEOUT_MS),
+    )
+  }
+
   async getPreviewFrameImage(id: string): Promise<PreviewFrameImage> {
     return mapPreviewFrameImage(
       await this.requestPreview('preview.frame_image', { id }, PREVIEW_IMAGE_TIMEOUT_MS),
@@ -836,9 +903,15 @@ export class SensorSupervisor {
     return mapPreviewActivity(await this.requestPreview('preview.activity', { minutes }))
   }
 
-  /** 读一次当前前台窗口的可访问性树（人工诊断，不改动引擎存储）。 */
-  async testPreviewUia(): Promise<PreviewUiaSnapshot> {
-    const body = await this.requestPreview('preview.uia.test', {}, PREVIEW_UIA_TIMEOUT_MS)
+  /**
+   * 读一次目标窗口的可访问性树（人工诊断，不改动引擎存储）。
+   * hwnd 为 0 / 缺省时读当前前台窗口；maxElements 可选限制元素数。
+   */
+  async testPreviewUia(options: PreviewUiaTestOptions = {}): Promise<PreviewUiaSnapshot> {
+    const params: Record<string, unknown> = {}
+    if (options.hwnd !== undefined) params['hwnd'] = options.hwnd
+    if (options.maxElements !== undefined) params['max_elements'] = options.maxElements
+    const body = await this.requestPreview('preview.uia.test', params, PREVIEW_UIA_TIMEOUT_MS)
     return mapPreviewUia(body)
   }
 

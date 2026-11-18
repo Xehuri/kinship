@@ -12,12 +12,18 @@ import type {
   NetworkStateView,
   PreviewActivity,
   PreviewApps,
+  PreviewCaptureResult,
   PreviewClipboard,
   PreviewConfigPatch,
+  PreviewEventPayload,
+  PreviewFrameDetail,
   PreviewFrameImage,
   PreviewFrames,
+  PreviewHistory,
   PreviewStatus,
   PreviewUiaSnapshot,
+  PreviewUiaTestOptions,
+  PreviewWindows,
   SensorConfigPatch,
   SensorConfigView,
   SensorLoginTestResult,
@@ -55,10 +61,16 @@ export const IPC = Object.freeze({
   PREVIEW_CONFIG_SAVE: 'axeuh:preview:config:save',
   PREVIEW_FRAMES_GET: 'axeuh:preview:frames:get',
   PREVIEW_FRAME_IMAGE_GET: 'axeuh:preview:frame:image:get',
+  PREVIEW_HISTORY_GET: 'axeuh:preview:history:get',
+  PREVIEW_FRAME_GET: 'axeuh:preview:frame:get',
+  PREVIEW_CAPTURE_NOW: 'axeuh:preview:capture:now',
+  PREVIEW_WINDOWS_GET: 'axeuh:preview:windows:get',
   PREVIEW_APPS_GET: 'axeuh:preview:apps:get',
   PREVIEW_CLIPBOARD_GET: 'axeuh:preview:clipboard:get',
   PREVIEW_ACTIVITY_GET: 'axeuh:preview:activity:get',
   PREVIEW_UIA_TEST: 'axeuh:preview:uia-test',
+  // main -> renderer：每成功存入一帧后推送摘要
+  PREVIEW_EVENT: 'axeuh:preview:event',
   LOGS_OPEN: 'axeuh:logs:open',
   LOGS_READ: 'axeuh:logs:read',
   LOGS_STREAM_START: 'axeuh:logs:stream:start',
@@ -111,10 +123,15 @@ export interface DesktopApi {
   savePreviewConfig(patch: PreviewConfigPatch): Promise<IpcResult<PreviewStatus>>
   getPreviewFrames(limit?: number): Promise<IpcResult<PreviewFrames>>
   getPreviewFrameImage(id: string): Promise<IpcResult<PreviewFrameImage>>
+  getPreviewHistory(limit?: number): Promise<IpcResult<PreviewHistory>>
+  getPreviewFrame(id: string): Promise<IpcResult<PreviewFrameDetail>>
+  capturePreviewNow(): Promise<IpcResult<PreviewCaptureResult>>
+  listPreviewWindows(limit?: number): Promise<IpcResult<PreviewWindows>>
   getPreviewApps(limit?: number): Promise<IpcResult<PreviewApps>>
   getPreviewClipboard(limit?: number): Promise<IpcResult<PreviewClipboard>>
   getPreviewActivity(minutes?: number): Promise<IpcResult<PreviewActivity>>
-  testPreviewUia(): Promise<IpcResult<PreviewUiaSnapshot>>
+  testPreviewUia(options?: PreviewUiaTestOptions): Promise<IpcResult<PreviewUiaSnapshot>>
+  onPreviewEvent(callback: (payload: PreviewEventPayload) => void): () => void
   openLogs(): Promise<IpcResult<void>>
   readLogs?(lines?: number): Promise<IpcResult<LogsReadResult>>
   startLogStream?(options?: {

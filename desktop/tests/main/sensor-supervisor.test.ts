@@ -8,7 +8,10 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { readJsonFile } from '../../src/main/lib/atomic-json'
 import type { SensorPaths } from '../../src/main/lib/sensor-paths'
 import {
+  PREVIEW_CAPTURE_TIMEOUT_MS,
+  PREVIEW_FRAME_TIMEOUT_MS,
   PREVIEW_UIA_TIMEOUT_MS,
+  PREVIEW_WINDOWS_TIMEOUT_MS,
   SensorRuntimeMissingError,
   SensorSupervisor,
 } from '../../src/main/lib/sensor-supervisor'
@@ -16,7 +19,7 @@ import type {
   SensorSupervisorLogger,
   SensorSupervisorOptions,
 } from '../../src/main/lib/sensor-supervisor'
-import type { SensorStatus } from '../../src/shared/types'
+import type { PreviewFrameSummary, SensorStatus } from '../../src/shared/types'
 
 interface FakeEngineRequest {
   readonly id: number
@@ -96,6 +99,24 @@ const ENGINE_PREVIEW_STATUS: Record<string, unknown> = {
   last_frame_at: '2026-11-18T12:30:00+08:00',
 }
 
+const ENGINE_FRAME_SUMMARY = {
+  id: 'f1',
+  ts: '2026-11-18T12:30:00+08:00',
+  trigger: 'visual_change',
+  trigger_detail: 'chrome.exe → Code.exe',
+  process: 'chrome.exe',
+  title: '页面标题',
+  text_source: 'uia',
+  text_chars: 13,
+  text_head: '可访问性树里的结构化文本',
+  ocr_engine: 'winsdk',
+  ocr_chars: 321,
+  ocr_ms: 120,
+  elements: 128,
+  aligned: false,
+  deduped_hits: 2,
+}
+
 const ENGINE_FRAME = {
   id: 'f1',
   ts: '2026-11-18T12:30:00+08:00',
@@ -152,6 +173,7 @@ class FakeChild extends EventEmitter {
   previewIntervalSeconds = 20
   previewMinIntervalSeconds = 3
   previewCaptureMode = 'event'
+  previewMaxFrames = 20
   previewOcrEngine = 'auto'
   previewSources: Record<string, boolean> = {
     screen: true,
@@ -342,6 +364,34 @@ class FakeChild extends EventEmitter {
       case 'preview.frames':
         this.respond(request.id, { ok: true, total: 1, frames: [ENGINE_FRAME] })
         return
+      case 'preview.history':
+        this.respond(request.id, {
+          ok: true,
+          total: 1,
+          capacity: this.previewMaxFrames,
+          frames: [ENGINE_FRAME_SUMMARY],
+        })
+        return
+      case 'preview.frame':
+        if (params['id'] === 'f1') {
+          this.respond(request.id, ENGINE_FRAME)
+        } else {
+          this.error(request.id, 'invalid_params', '预览帧不存在或已被淘汰')
+        }
+        return
+      case 'preview.capture':
+        this.respond(request.id, { ok: true, id: 'manual-1', reason: '' })
+        return
+      case 'preview.windows':
+        this.respond(request.id, {
+          available: true,
+          detail: '',
+          windows: [
+            { hwnd: 132456, title: 'Fixture 浏览器窗口', process: 'chrome.exe', pid: 4242 },
+            { hwnd: 234567, title: '记事本', process: 'notepad.exe', pid: 6220 },
+          ],
+        })
+        return
       case 'preview.frame_image':
         if (params['id'] === 'f1') {
           this.respond(request.id, {
@@ -394,9 +444,13 @@ class FakeChild extends EventEmitter {
             app: 'chrome.exe',
             title: '页面标题',
             url: 'https://example.test',
-            hwnd: 132456,
+            // 引擎按入参 hwnd 读指定窗口；缺省 0 时读前台窗口（这里固定 132456）。
+            hwnd: typeof params['hwnd'] === 'number' ? params['hwnd'] : 132456,
             window_rect: [0, 0, 1920, 1040],
-            elements: 128,
+            elements:
+              typeof params['max_elements'] === 'number'
+                ? Math.min(128, params['max_elements'])
+                : 128,
             chars: 1843,
             truncated: false,
             elapsed_ms: 46,
@@ -1098,6 +1152,169 @@ describe('SensorSupervisor (stdio JSON-RPC)', () => {
     await supervisor.stop()
   })
 
+  it('maps the preview history, frame detail, capture and window methods', async () => {
+    const harness = createHarness()
+    const supervisor = createSupervisor(paths, harness)
+    await supervisor.start()
+
+    const history = await supervisor.requestPreviewHistory(5)
+    expect(history.total).toBe(1)
+    expect(history.capacity).toBe(20)
+    expect(history.frames).toEqual([
+      {
+        id: 'f1',
+        ts: '2026-11-18T12:30:00+08:00',
+        trigger: 'visual_change',
+        triggerDetail: 'chrome.exe → Code.exe',
+        process: 'chrome.exe',
+        title: '页面标题',
+        textSource: 'uia',
+        textChars: 13,
+        textHead: '可访问性树里的结构化文本',
+        ocrEngine: 'winsdk',
+        ocrChars: 321,
+        ocrMs: 120,
+        elements: 128,
+        aligned: false,
+        dedupedHits: 2,
+      },
+    ])
+    expect(harness.children[0]?.requests.at(-1)?.params).toEqual({ limit: 5 })
+
+    const detail = await supervisor.requestPreviewFrame('f1')
+    expect(detail.id).toBe('f1')
+    expect(detail.thumb).toBe('data:image/jpeg;base64,AAAA')
+    expect(detail.text).toBe('可访问性树里的结构化文本')
+    expect(detail.ocr?.text).toBe('识别到的文字')
+    expect(detail.elementsPreview).toHaveLength(2)
+    expect(harness.children[0]?.requests.at(-1)?.params).toEqual({ id: 'f1' })
+
+    const capture = await supervisor.requestPreviewCapture()
+    expect(capture).toEqual({ ok: true, id: 'manual-1', reason: '' })
+    expect(harness.children[0]?.requests.at(-1)?.params).toEqual({})
+
+    const windows = await supervisor.requestPreviewWindows(10)
+    expect(windows.available).toBe(true)
+    expect(windows.detail).toBe('')
+    expect(windows.windows).toHaveLength(2)
+    expect(windows.windows[1]).toEqual({
+      hwnd: 234567,
+      title: '记事本',
+      process: 'notepad.exe',
+      pid: 6220,
+    })
+    expect(harness.children[0]?.requests.at(-1)?.params).toEqual({ limit: 10 })
+
+    await supervisor.stop()
+  })
+
+  it('uses the documented defaults for the history and window limits', async () => {
+    const harness = createHarness()
+    const supervisor = createSupervisor(paths, harness)
+    await supervisor.start()
+
+    await supervisor.requestPreviewHistory()
+    expect(harness.children[0]?.requests.at(-1)?.params).toEqual({ limit: 30 })
+
+    await supervisor.requestPreviewWindows()
+    expect(harness.children[0]?.requests.at(-1)?.params).toEqual({ limit: 20 })
+
+    await supervisor.stop()
+  })
+
+  it('surfaces an evicted frame as a readable engine error', async () => {
+    const harness = createHarness()
+    const supervisor = createSupervisor(paths, harness)
+    await supervisor.start()
+
+    await expect(supervisor.requestPreviewFrame('gone')).rejects.toThrow(
+      '预览帧不存在或已被淘汰',
+    )
+
+    await supervisor.stop()
+  })
+
+  it('gives frame detail, capture and window enumeration their own timeout budgets', () => {
+    // 帧详情带缩略图、采集要串行做截屏+文本提取，都不能按普通预览请求的 8 秒判失败。
+    expect(PREVIEW_FRAME_TIMEOUT_MS).toBeGreaterThanOrEqual(10_000)
+    expect(PREVIEW_CAPTURE_TIMEOUT_MS).toBeGreaterThanOrEqual(10_000)
+    expect(PREVIEW_WINDOWS_TIMEOUT_MS).toBeGreaterThanOrEqual(5_000)
+  })
+
+  it('broadcasts preview.frame events through onPreviewFrame', async () => {
+    const harness = createHarness()
+    const frames: PreviewFrameSummary[] = []
+    const supervisor = createSupervisor(paths, harness, {
+      onPreviewFrame: (payload) => frames.push(payload),
+    })
+    await supervisor.start()
+
+    harness.children[0]?.sendEvent('preview.frame', { ...ENGINE_FRAME_SUMMARY, id: 'live-1' })
+    await flush()
+
+    // 事件载荷统一映射成共享 camelCase 类型（只带摘要字段，不含 thumb/text）。
+    expect(frames).toEqual([
+      {
+        id: 'live-1',
+        ts: '2026-11-18T12:30:00+08:00',
+        trigger: 'visual_change',
+        triggerDetail: 'chrome.exe → Code.exe',
+        process: 'chrome.exe',
+        title: '页面标题',
+        textSource: 'uia',
+        textChars: 13,
+        textHead: '可访问性树里的结构化文本',
+        ocrEngine: 'winsdk',
+        ocrChars: 321,
+        ocrMs: 120,
+        elements: 128,
+        aligned: false,
+        dedupedHits: 2,
+      },
+    ])
+
+    await supervisor.stop()
+  })
+
+  it('does not let a throwing preview frame listener break the supervisor', async () => {
+    const harness = createHarness()
+    let calls = 0
+    const supervisor = createSupervisor(paths, harness, {
+      onPreviewFrame: () => {
+        calls += 1
+        throw new Error('boom')
+      },
+    })
+    await supervisor.start()
+
+    harness.children[0]?.sendEvent('preview.frame', ENGINE_FRAME_SUMMARY)
+    await flush()
+    harness.children[0]?.sendEvent('preview.frame', ENGINE_FRAME_SUMMARY)
+    await flush()
+
+    expect(calls).toBe(2)
+    expect((await supervisor.getStatus()).state).toBe('running')
+
+    await supervisor.stop()
+  })
+
+  it('passes an explicit hwnd and element limit to preview.uia.test', async () => {
+    const harness = createHarness()
+    const supervisor = createSupervisor(paths, harness)
+    await supervisor.start()
+
+    const snapshot = await supervisor.testPreviewUia({ hwnd: 234567, maxElements: 5 })
+
+    expect(snapshot.hwnd).toBe(234567)
+    expect(snapshot.elements).toBe(5)
+    const request = harness.children[0]?.requests
+      .filter((item) => item.method === 'preview.uia.test')
+      .at(-1)
+    expect(request?.params).toEqual({ hwnd: 234567, max_elements: 5 })
+
+    await supervisor.stop()
+  })
+
   it('saves the preview config with snake_case keys and returns the new status', async () => {
     const harness = createHarness()
     const supervisor = createSupervisor(paths, harness)
@@ -1134,6 +1351,10 @@ describe('SensorSupervisor (stdio JSON-RPC)', () => {
     await expect(supervisor.getPreviewStatus()).rejects.toThrow('未运行')
     await expect(supervisor.getPreviewFrames()).rejects.toThrow('未运行')
     await expect(supervisor.testPreviewUia()).rejects.toThrow('未运行')
+    await expect(supervisor.requestPreviewHistory()).rejects.toThrow('未运行')
+    await expect(supervisor.requestPreviewFrame('f1')).rejects.toThrow('未运行')
+    await expect(supervisor.requestPreviewCapture()).rejects.toThrow('未运行')
+    await expect(supervisor.requestPreviewWindows()).rejects.toThrow('未运行')
     await supervisor.dispose()
   })
 

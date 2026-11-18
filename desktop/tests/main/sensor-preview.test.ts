@@ -1,10 +1,15 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import {
+  mapPreviewCaptureResult,
+  mapPreviewEventPayload,
+  mapPreviewFrameDetail,
   mapPreviewFrameImage,
   mapPreviewFrames,
+  mapPreviewHistory,
   mapPreviewStatus,
   mapPreviewUia,
+  mapPreviewWindows,
   toPreviewConfigPatch,
 } from '../../src/main/lib/sensor-preview'
 import type { PreviewConfigPatch } from '../../src/shared/types'
@@ -223,5 +228,233 @@ describe('sensor-preview mapping', () => {
 
   it('keeps the frame image mime whitelist default', () => {
     expect(mapPreviewFrameImage({})).toEqual({ id: '', mime: 'image/jpeg', base64: '' })
+  })
+
+  it('maps preview.history entries and defaults every missing summary field', () => {
+    const history = mapPreviewHistory({
+      total: 2,
+      capacity: 20,
+      frames: [
+        {
+          id: 'f2',
+          ts: '2026-11-18T12:31:00+08:00',
+          trigger: 'manual',
+          trigger_detail: '',
+          process: 'notepad.exe',
+          title: '记事本',
+          text_source: 'uia',
+          text_chars: 5,
+          text_head: '摘要头部',
+          ocr_engine: 'winsdk',
+          ocr_chars: 3,
+          ocr_ms: 10,
+          elements: 7,
+          aligned: false,
+          deduped_hits: 2,
+        },
+        { id: 'legacy' },
+      ],
+    })
+
+    expect(history.total).toBe(2)
+    expect(history.capacity).toBe(20)
+    expect(history.frames[0]).toEqual({
+      id: 'f2',
+      ts: '2026-11-18T12:31:00+08:00',
+      trigger: 'manual',
+      triggerDetail: '',
+      process: 'notepad.exe',
+      title: '记事本',
+      textSource: 'uia',
+      textChars: 5,
+      textHead: '摘要头部',
+      ocrEngine: 'winsdk',
+      ocrChars: 3,
+      ocrMs: 10,
+      elements: 7,
+      aligned: false,
+      dedupedHits: 2,
+    })
+    expect(history.frames[1]).toEqual({
+      id: 'legacy',
+      ts: '',
+      trigger: '',
+      triggerDetail: '',
+      process: '',
+      title: '',
+      textSource: '',
+      textChars: 0,
+      textHead: '',
+      ocrEngine: '',
+      ocrChars: 0,
+      ocrMs: 0,
+      elements: 0,
+      aligned: true,
+      dedupedHits: 0,
+    })
+  })
+
+  it('falls back to the frame count when preview.history omits total', () => {
+    const history = mapPreviewHistory({ frames: [{ id: 'a' }, { id: 'b' }] })
+    expect(history.total).toBe(2)
+    expect(history.capacity).toBe(0)
+
+    expect(mapPreviewHistory(undefined)).toEqual({ total: 0, capacity: 0, frames: [] })
+    expect(mapPreviewHistory('nope')).toEqual({ total: 0, capacity: 0, frames: [] })
+  })
+
+  it('maps a frame detail from a bare record and from a { frame } envelope', () => {
+    const record = {
+      id: 'f1',
+      ts: '2026-11-18T12:30:00+08:00',
+      thumb: 'data:image/jpeg;base64,AA',
+      width: 1920,
+      height: 1080,
+      change_ratio: 0.32,
+      process: 'chrome.exe',
+      title: '页面标题',
+      trigger: 'visual_change',
+      trigger_detail: 'chrome.exe → Code.exe',
+      text_source: 'hybrid',
+      text: '正文',
+      text_chars: 2,
+      text_hash: 'ab12',
+      aligned: true,
+      deduped_hits: 1,
+      uia: { app: 'chrome.exe', title: '页面标题', elements: 128, elapsed_ms: 45 },
+      elements_preview: [{ role: 'Document', name: '页面标题', value: '', rect: null, depth: 0 }],
+      ocr: { engine: 'winsdk', ms: 10, chars: 3, text: 'OCR' },
+    }
+
+    const bare = mapPreviewFrameDetail(record)
+    expect(bare.id).toBe('f1')
+    expect(bare.thumb).toBe('data:image/jpeg;base64,AA')
+    expect(bare.changeRatio).toBe(0.32)
+    expect(bare.triggerDetail).toBe('chrome.exe → Code.exe')
+    expect(bare.textSource).toBe('hybrid')
+    expect(bare.text).toBe('正文')
+    expect(bare.uia?.elements).toBe(128)
+    expect(bare.elementsPreview[0]?.role).toBe('Document')
+    expect(bare.ocr?.text).toBe('OCR')
+
+    expect(mapPreviewFrameDetail({ frame: record }).id).toBe('f1')
+  })
+
+  it('gives a usable empty detail for a missing preview.frame payload', () => {
+    const detail = mapPreviewFrameDetail({})
+    expect(detail.id).toBe('')
+    expect(detail.thumb).toBe('')
+    expect(detail.text).toBe('')
+    // 旧引擎缺 aligned 时按已对齐处理
+    expect(detail.aligned).toBe(true)
+    expect(detail.uia).toBeNull()
+    expect(detail.elementsPreview).toEqual([])
+    expect(detail.ocr).toBeNull()
+  })
+
+  it('maps the window list and tolerates the non-Windows fallback', () => {
+    const windows = mapPreviewWindows({
+      available: true,
+      detail: '',
+      windows: [{ hwnd: 132456, title: '记事本', process: 'notepad.exe', pid: 4242 }],
+    })
+    expect(windows).toEqual({
+      available: true,
+      detail: '',
+      windows: [{ hwnd: 132456, title: '记事本', process: 'notepad.exe', pid: 4242 }],
+    })
+
+    expect(mapPreviewWindows({ available: false, detail: '非 Windows 平台' })).toEqual({
+      available: false,
+      detail: '非 Windows 平台',
+      windows: [],
+    })
+    expect(mapPreviewWindows({})).toEqual({ available: false, detail: '', windows: [] })
+    // 条目里缺字段也不能出现 undefined
+    expect(mapPreviewWindows({ windows: [null, 'nope'] }).windows).toEqual([
+      { hwnd: 0, title: '', process: '', pid: 0 },
+      { hwnd: 0, title: '', process: '', pid: 0 },
+    ])
+  })
+
+  it('maps the capture result and defaults a legacy envelope', () => {
+    expect(mapPreviewCaptureResult({ ok: true, id: 'manual-1', reason: '' })).toEqual({
+      ok: true,
+      id: 'manual-1',
+      reason: '',
+    })
+    expect(
+      mapPreviewCaptureResult({ ok: false, id: '', reason: '隐私进程命中，已跳过' }),
+    ).toEqual({ ok: false, id: '', reason: '隐私进程命中，已跳过' })
+    expect(mapPreviewCaptureResult({ success: true, id: 'x' })).toEqual({
+      ok: true,
+      id: 'x',
+      reason: '',
+    })
+    expect(mapPreviewCaptureResult(undefined)).toEqual({ ok: false, id: '', reason: '' })
+  })
+
+  it('maps the preview.frame event payload exactly like a history entry', () => {
+    const payload = mapPreviewEventPayload({
+      id: 'live-3',
+      ts: '2026-11-18T12:40:00+08:00',
+      trigger: 'window_focus',
+      process: 'Code.exe',
+      title: 'Kinship desktop',
+      text_source: 'ocr',
+      text_chars: 12,
+      text_head: '实时摘要',
+      ocr_engine: 'winsdk',
+      ocr_chars: 12,
+      ocr_ms: 30,
+      elements: 4,
+      deduped_hits: 0,
+    })
+    expect(payload.id).toBe('live-3')
+    expect(payload.trigger).toBe('window_focus')
+    expect(payload.textHead).toBe('实时摘要')
+    expect(payload.ocrEngine).toBe('winsdk')
+    expect(payload.aligned).toBe(true)
+    expect(mapPreviewEventPayload(null).id).toBe('')
+  })
+
+  it('maps max_frames and the extra counters from preview.status', () => {
+    const status = mapPreviewStatus({
+      max_frames: 40,
+      counters: {
+        frames: 3,
+        frame_total: 19,
+        uia_texts: 7,
+        deduped_frames: 2,
+        skipped_privacy: 1,
+      },
+    })
+    expect(status.maxFrames).toBe(40)
+    expect(status.counters.frameTotal).toBe(19)
+    expect(status.counters.uiaTexts).toBe(7)
+    expect(status.counters.dedupedFrames).toBe(2)
+    expect(status.counters.skippedPrivacy).toBe(1)
+  })
+
+  it('leaves maxFrames undefined and every counter at 0 for a legacy engine', () => {
+    const status = mapPreviewStatus({})
+    expect(status.maxFrames).toBeUndefined()
+    expect(status.counters).toEqual({
+      frames: 0,
+      skippedFrames: 0,
+      ocrTexts: 0,
+      clipboardItems: 0,
+      appEvents: 0,
+      activityMinutes: 0,
+      frameTotal: 0,
+      uiaTexts: 0,
+      dedupedFrames: 0,
+      skippedPrivacy: 0,
+    })
+  })
+
+  it('maps maxFrames to the engine max_frames patch key', () => {
+    expect(toPreviewConfigPatch({ maxFrames: 12 })).toEqual({ max_frames: 12 })
+    expect(toPreviewConfigPatch({ maxFrames: undefined })).toEqual({})
   })
 })

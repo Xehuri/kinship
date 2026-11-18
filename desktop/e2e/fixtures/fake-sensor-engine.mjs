@@ -11,6 +11,8 @@ const AGENT_ID = process.env.AXEUH_FAKE_SENSOR_AGENT_ID ?? 'fixture-agent'
 const AGENT_NAME = process.env.AXEUH_FAKE_SENSOR_AGENT_NAME ?? 'Fixture PC'
 const DEFAULT_BACKEND_TOKEN = process.env.AXEUH_FAKE_SENSOR_BACKEND_TOKEN ?? 'fixture-backend-token'
 const LOGGED_IN = process.env.AXEUH_FAKE_SENSOR_LOGGED_IN !== '0'
+// 实时帧事件间隔（毫秒）；设成 0 可关掉周期推送，给只关心静态帧的用例用。
+const LIVE_FRAME_INTERVAL_MS = Number(process.env.AXEUH_FAKE_SENSOR_LIVE_FRAME_MS ?? 1500)
 
 // 1x1 的合法 JPEG，供预览帧缩略图与原图使用
 const JPEG_BASE64 =
@@ -48,6 +50,7 @@ let previewSources = {
   clipboard: false,
   activity: true,
 }
+let previewMaxFrames = 20
 let buffer = ''
 
 function ensureStateDir() {
@@ -68,6 +71,7 @@ function writeState() {
           capture_mode: previewCaptureMode,
           interval_seconds: previewIntervalSeconds,
           min_interval_seconds: previewMinIntervalSeconds,
+          max_frames: previewMaxFrames,
           ocr_engine: previewOcrEngine,
           ocr_lang: previewOcrLang,
           ocr_scale: previewOcrScale,
@@ -149,6 +153,7 @@ function previewStatus() {
     capture_mode: previewCaptureMode,
     interval_seconds: previewIntervalSeconds,
     min_interval_seconds: previewMinIntervalSeconds,
+    max_frames: previewMaxFrames,
     platform: process.platform,
     privacy: '所有预览数据仅保存在本机内存，不上传服务器',
     sources: {
@@ -226,12 +231,16 @@ function previewStatus() {
       clipboard_items: previewSources.clipboard ? 1 : 0,
       app_events: 3,
       activity_minutes: 2,
+      frame_total: SEED_FRAMES.length + appendedFrames,
+      uia_texts: 2,
+      deduped_frames: 1,
+      skipped_privacy: 0,
     },
     last_frame_at: '2026-11-18T12:30:00+08:00',
   }
 }
 
-const FRAMES = [
+const SEED_FRAMES = [
   {
     id: 'f1',
     ts: '2026-11-18T12:30:00+08:00',
@@ -246,6 +255,7 @@ const FRAMES = [
     text_source: 'uia',
     text: '假引擎结构化文本：浏览器页面标题与按钮',
     text_chars: 19,
+    text_head: '假引擎结构化文本：浏览器页面标题与按钮',
     text_hash: 'ab12cd34ef56',
     aligned: true,
     deduped_hits: 1,
@@ -292,6 +302,7 @@ const FRAMES = [
     text_source: 'none',
     text: '',
     text_chars: 0,
+    text_head: '',
     text_hash: '',
     aligned: true,
     deduped_hits: 0,
@@ -300,6 +311,151 @@ const FRAMES = [
     ocr: null,
   },
 ]
+
+// ---- 内存中的预览帧存储（模拟引擎的 RingBuffer）----------------------------
+// 历史 / 帧详情 / 帧图 / 帧列表共用同一份数组；立即采集与周期事件都会真的追加一帧，
+// 这样 e2e 才能验证“立即采集后立刻多一帧”和“实时追加”。
+let frames = SEED_FRAMES.map((frame) => ({ ...frame }))
+let appendedFrames = 0
+
+const WINDOWS = [
+  { hwnd: 132456, title: 'Fixture 浏览器窗口', process: 'chrome.exe', pid: 4242 },
+  { hwnd: 234567, title: 'Kinship desktop', process: 'Kinship.exe', pid: 5110 },
+  { hwnd: 345678, title: '记事本', process: 'notepad.exe', pid: 6220 },
+]
+
+function clampCapacity(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return previewMaxFrames
+  return Math.min(60, Math.max(1, Math.round(value)))
+}
+
+/** 历史条目 / 事件载荷：与引擎契约 §1.1 的 FrameSummary 字段同构（snake_case）。 */
+function frameSummary(frame) {
+  return {
+    id: frame.id,
+    ts: frame.ts,
+    trigger: frame.trigger ?? '',
+    trigger_detail: frame.trigger_detail ?? '',
+    process: frame.process ?? '',
+    title: frame.title ?? '',
+    text_source: frame.text_source ?? '',
+    text_chars: frame.text_chars ?? 0,
+    text_head: frame.text_head ?? String(frame.text ?? '').slice(0, 80),
+    ocr_engine: frame.ocr?.engine ?? '',
+    ocr_chars: frame.ocr?.chars ?? 0,
+    ocr_ms: frame.ocr?.ms ?? 0,
+    elements: frame.uia?.elements ?? (frame.elements_preview?.length ?? 0),
+    aligned: frame.aligned !== false,
+    deduped_hits: frame.deduped_hits ?? 0,
+  }
+}
+
+function timestampNow() {
+  return new Date().toISOString()
+}
+
+/** 存入一帧并向桌面端推送 preview.frame（去重命中不推送，这里不做去重）。 */
+function storeFrame(frame) {
+  frames.unshift(frame)
+  const capacity = clampCapacity(previewMaxFrames)
+  if (frames.length > capacity) frames.length = capacity
+  appendedFrames += 1
+  emit('preview.frame', frameSummary(frame))
+}
+
+/** `preview.capture`：立即采集一帧（trigger 固定 manual）。 */
+let manualSeq = 0
+function captureFrame() {
+  manualSeq += 1
+  const id = `manual-${manualSeq}`
+  const frame = {
+    id,
+    ts: timestampNow(),
+    thumb: `data:image/jpeg;base64,${JPEG_BASE64}`,
+    width: 1920,
+    height: 1080,
+    change_ratio: 0.12,
+    process: 'chrome.exe',
+    title: 'Fixture 立即采集窗口',
+    trigger: 'manual',
+    trigger_detail: '',
+    text_source: 'uia',
+    text: `假引擎立即采集文本 ${id}`,
+    text_chars: 20,
+    text_head: `假引擎立即采集文本 ${id}`,
+    text_hash: 'manualhash',
+    aligned: true,
+    deduped_hits: 0,
+    uia: {
+      app: 'chrome.exe',
+      title: 'Fixture 立即采集窗口',
+      url: 'https://example.test',
+      elements: 128,
+      chars: 20,
+      truncated: false,
+      elapsed_ms: 30,
+      detail: '',
+    },
+    elements_preview: [
+      { role: 'Document', name: 'Fixture 立即采集窗口', value: '', rect: [0, 0, 1920, 1040], depth: 0 },
+    ],
+    ocr: null,
+  }
+  storeFrame(frame)
+  return frame
+}
+
+/** 周期事件帧：约每 1.5 秒“成功采集”一帧，并真的进历史，UI 可跟随最新。 */
+let liveSeq = 0
+function captureLiveFrame() {
+  liveSeq += 1
+  const id = `live-${liveSeq}`
+  // 文本保留种子帧的关键字，老用例里按内容断言的地方仍能命中。
+  const text = `假引擎结构化文本：实时帧 ${liveSeq} 的浏览器页面标题与按钮`
+  const frame = {
+    id,
+    ts: timestampNow(),
+    thumb: `data:image/jpeg;base64,${JPEG_BASE64}`,
+    width: 1920,
+    height: 1080,
+    change_ratio: 0.05,
+    process: 'chrome.exe',
+    title: 'Fixture 浏览器窗口',
+    trigger: 'visual_change',
+    trigger_detail: 'chrome.exe → chrome.exe',
+    text_source: 'uia',
+    text,
+    text_chars: text.length,
+    text_head: text,
+    text_hash: `livehash${liveSeq}`,
+    aligned: true,
+    deduped_hits: 0,
+    uia: {
+      app: 'chrome.exe',
+      title: 'Fixture 浏览器窗口',
+      url: 'https://example.test',
+      elements: 128,
+      chars: text.length,
+      truncated: false,
+      elapsed_ms: 20,
+      detail: '',
+    },
+    elements_preview: [
+      { role: 'Document', name: 'Fixture 浏览器窗口', value: '', rect: [0, 0, 1920, 1040], depth: 0 },
+      { role: 'Button', name: '刷新', value: '', rect: [10, 20, 110, 60], depth: 1 },
+    ],
+    ocr: {
+      engine: 'winsdk',
+      ms: 25,
+      lang: 'zh-Hans',
+      chars: 20,
+      truncated: false,
+      text: `假引擎预览 OCR 文本：实时帧 ${liveSeq}`,
+    },
+  }
+  storeFrame(frame)
+  return frame
+}
 
 function appsBody() {
   return {
@@ -360,6 +516,10 @@ function handlePreviewConfigSet(id, params) {
     if (typeof patch.interval_seconds === 'number') previewIntervalSeconds = patch.interval_seconds
     if (typeof patch.min_interval_seconds === 'number') {
       previewMinIntervalSeconds = patch.min_interval_seconds
+    }
+    if (typeof patch.max_frames === 'number' && Number.isFinite(patch.max_frames)) {
+      previewMaxFrames = clampCapacity(patch.max_frames)
+      if (frames.length > previewMaxFrames) frames.length = previewMaxFrames
     }
     if (typeof patch.ocr_engine === 'string') previewOcrEngine = patch.ocr_engine
     if (typeof patch.ocr_lang === 'string') previewOcrLang = patch.ocr_lang
@@ -432,11 +592,41 @@ function handle(message) {
       return
     case 'preview.frames': {
       const limit = typeof params.limit === 'number' ? Math.max(1, Math.floor(params.limit)) : 10
-      respond(message.id, { ok: true, total: FRAMES.length, frames: FRAMES.slice(0, limit) })
+      respond(message.id, { ok: true, total: frames.length, frames: frames.slice(0, limit) })
+      return
+    }
+    case 'preview.history': {
+      const limit = typeof params.limit === 'number' ? Math.max(1, Math.floor(params.limit)) : 30
+      respond(message.id, {
+        ok: true,
+        total: frames.length,
+        capacity: clampCapacity(previewMaxFrames),
+        frames: frames.slice(0, limit).map(frameSummary),
+      })
+      return
+    }
+    case 'preview.frame': {
+      const id = typeof params.id === 'string' ? params.id.trim() : ''
+      const frame = frames.find((item) => item.id === id)
+      if (frame === undefined) {
+        respondError(message.id, 'invalid_params', '预览帧不存在或已被淘汰')
+        return
+      }
+      respond(message.id, frame)
+      return
+    }
+    case 'preview.capture': {
+      const frame = captureFrame()
+      respond(message.id, { ok: true, id: frame.id, reason: '' })
+      return
+    }
+    case 'preview.windows': {
+      const limit = typeof params.limit === 'number' ? Math.max(1, Math.floor(params.limit)) : 20
+      respond(message.id, { available: true, detail: '', windows: WINDOWS.slice(0, limit) })
       return
     }
     case 'preview.frame_image': {
-      const frame = FRAMES.find((item) => item.id === params.id)
+      const frame = frames.find((item) => item.id === params.id)
       if (frame === undefined) {
         respondError(message.id, 'invalid_params', '帧不存在')
         return
@@ -453,39 +643,56 @@ function handle(message) {
     case 'preview.activity':
       respond(message.id, activityBody())
       return
-    case 'preview.uia.test':
+    case 'preview.uia.test': {
       if (process.env.AXEUH_FAKE_SENSOR_UIA_FAIL === '1') {
         respond(message.id, { ok: false, error: 'UIA 不可用', detail: '假引擎模拟读取失败' })
         return
       }
+      const hwnd = typeof params.hwnd === 'number' && params.hwnd >= 0 ? Math.floor(params.hwnd) : 0
+      const maxElements =
+        typeof params.max_elements === 'number' && params.max_elements > 0
+          ? Math.floor(params.max_elements)
+          : 0
+      const target = hwnd > 0 ? WINDOWS.find((item) => item.hwnd === hwnd) : undefined
+      if (hwnd > 0 && target === undefined) {
+        respond(message.id, {
+          ok: false,
+          error: '未找到指定的窗口',
+          detail: `hwnd=${String(hwnd)} 的窗口不存在或已关闭`,
+        })
+        return
+      }
+      const nodes = [
+        {
+          role: 'Document',
+          name: target?.title ?? 'Fixture 浏览器窗口',
+          value: '',
+          rect: [0, 0, 1920, 1040],
+          depth: 0,
+        },
+        { role: 'Button', name: '提交', value: '', rect: [10, 20, 110, 60], depth: 2 },
+      ]
+      const elements = maxElements > 0 ? Math.min(128, maxElements) : 128
       respond(message.id, {
         ok: true,
         snapshot: {
-          app: 'chrome.exe',
-          title: 'Fixture 浏览器窗口',
-          url: 'https://example.test',
-          hwnd: 132456,
+          app: target?.process ?? 'chrome.exe',
+          title: target?.title ?? 'Fixture 浏览器窗口',
+          url: target === undefined ? 'https://example.test' : '',
+          hwnd: hwnd > 0 ? hwnd : 132456,
           window_rect: [0, 0, 1920, 1040],
-          elements: 128,
+          elements,
           chars: 1843,
           truncated: false,
           elapsed_ms: 46,
           text_hash: 'ab12cd34ef56',
           error: '',
           text: '假引擎结构化文本：浏览器页面标题与按钮',
-          nodes: [
-            {
-              role: 'Document',
-              name: 'Fixture 浏览器窗口',
-              value: '',
-              rect: [0, 0, 1920, 1040],
-              depth: 0,
-            },
-            { role: 'Button', name: '提交', value: '', rect: [10, 20, 110, 60], depth: 2 },
-          ],
+          nodes: maxElements > 0 ? nodes.slice(0, Math.max(1, maxElements)) : nodes,
         },
       })
       return
+    }
     case 'shutdown':
       stopped = true
       writeState()
@@ -549,6 +756,17 @@ function main() {
     emit('status', statusBody())
   }, 2000)
   shutdownTimer.unref?.()
+
+  // 实时帧：约每 1.5 秒“采集成功”一帧，真的写入内存历史并主动推 preview.frame。
+  // 关闭预览开关后停止推送（与真实引擎一致），避免 e2e 关闭开关后仍在刷历史。
+  const liveIntervalMs = Number.isFinite(LIVE_FRAME_INTERVAL_MS) ? LIVE_FRAME_INTERVAL_MS : 1500
+  if (liveIntervalMs > 0) {
+    const liveTimer = setInterval(() => {
+      if (stopped || !previewEnabled) return
+      captureLiveFrame()
+    }, liveIntervalMs)
+    liveTimer.unref?.()
+  }
 }
 
 main()

@@ -19,12 +19,18 @@ import type {
   NetworkStateView,
   PreviewActivity,
   PreviewApps,
+  PreviewCaptureResult,
   PreviewClipboard,
   PreviewConfigPatch,
+  PreviewEventPayload,
+  PreviewFrameDetail,
   PreviewFrameImage,
   PreviewFrames,
+  PreviewHistory,
   PreviewStatus,
   PreviewUiaSnapshot,
+  PreviewUiaTestOptions,
+  PreviewWindows,
   SensorConfigPatch,
   SensorConfigView,
   SensorLoginTestResult,
@@ -129,6 +135,31 @@ const api: DesktopApi = {
   getPreviewFrameImage(id: string): Promise<IpcResult<PreviewFrameImage>> {
     return invoke<PreviewFrameImage>(IPC.PREVIEW_FRAME_IMAGE_GET, id)
   },
+  getPreviewHistory(limit?: number): Promise<IpcResult<PreviewHistory>> {
+    return limit === undefined
+      ? invoke<PreviewHistory>(IPC.PREVIEW_HISTORY_GET)
+      : invoke<PreviewHistory>(IPC.PREVIEW_HISTORY_GET, limit)
+  },
+  getPreviewFrame(id: string): Promise<IpcResult<PreviewFrameDetail>> {
+    return invoke<PreviewFrameDetail>(IPC.PREVIEW_FRAME_GET, id)
+  },
+  capturePreviewNow(): Promise<IpcResult<PreviewCaptureResult>> {
+    return invoke<PreviewCaptureResult>(IPC.PREVIEW_CAPTURE_NOW)
+  },
+  listPreviewWindows(limit?: number): Promise<IpcResult<PreviewWindows>> {
+    return limit === undefined
+      ? invoke<PreviewWindows>(IPC.PREVIEW_WINDOWS_GET)
+      : invoke<PreviewWindows>(IPC.PREVIEW_WINDOWS_GET, limit)
+  },
+  onPreviewEvent(callback: (payload: PreviewEventPayload) => void): () => void {
+    const listener = (_event: IpcRendererEvent, payload: PreviewEventPayload): void => {
+      callback(payload)
+    }
+    ipcRenderer.on(IPC.PREVIEW_EVENT, listener)
+    return () => {
+      ipcRenderer.removeListener(IPC.PREVIEW_EVENT, listener)
+    }
+  },
   getPreviewApps(limit?: number): Promise<IpcResult<PreviewApps>> {
     return limit === undefined
       ? invoke<PreviewApps>(IPC.PREVIEW_APPS_GET)
@@ -144,8 +175,10 @@ const api: DesktopApi = {
       ? invoke<PreviewActivity>(IPC.PREVIEW_ACTIVITY_GET)
       : invoke<PreviewActivity>(IPC.PREVIEW_ACTIVITY_GET, minutes)
   },
-  testPreviewUia(): Promise<IpcResult<PreviewUiaSnapshot>> {
-    return invoke<PreviewUiaSnapshot>(IPC.PREVIEW_UIA_TEST)
+  testPreviewUia(options?: PreviewUiaTestOptions): Promise<IpcResult<PreviewUiaSnapshot>> {
+    return options === undefined
+      ? invoke<PreviewUiaSnapshot>(IPC.PREVIEW_UIA_TEST)
+      : invoke<PreviewUiaSnapshot>(IPC.PREVIEW_UIA_TEST, options)
   },
   openLogs(): Promise<IpcResult<void>> {
     return invoke<void>(IPC.LOGS_OPEN)

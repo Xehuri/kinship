@@ -228,6 +228,10 @@ export async function startFakeSensor(options = {}) {
     AXEUH_FAKE_SENSOR_AGENT_NAME: options.agentName ?? 'Fixture PC',
     AXEUH_FAKE_SENSOR_BACKEND_TOKEN: options.backendToken ?? DEFAULT_BACKEND_TOKEN,
     AXEUH_FAKE_SENSOR_LOGGED_IN: options.loggedIn === false ? '0' : '1',
+    // 实时帧推送间隔（毫秒）；传 0 关掉周期事件，只保留静态种子帧。
+    ...(options.liveFrameMs === undefined
+      ? {}
+      : { AXEUH_FAKE_SENSOR_LIVE_FRAME_MS: String(options.liveFrameMs) }),
   }
 
   const engines = []

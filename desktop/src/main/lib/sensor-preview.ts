@@ -4,13 +4,18 @@ import type {
   PreviewAppEvent,
   PreviewAppRow,
   PreviewApps,
+  PreviewCaptureResult,
   PreviewClipboard,
   PreviewClipboardItem,
   PreviewConfigPatch,
   PreviewElementRect,
+  PreviewEventPayload,
   PreviewFrame,
+  PreviewFrameDetail,
   PreviewFrameImage,
   PreviewFrames,
+  PreviewFrameSummary,
+  PreviewHistory,
   PreviewOcr,
   PreviewOcrEngine,
   PreviewOcrStatus,
@@ -22,6 +27,8 @@ import type {
   PreviewUiaNode,
   PreviewUiaSnapshot,
   PreviewUiaStatus,
+  PreviewWindowEntry,
+  PreviewWindows,
 } from '../../shared/types'
 
 // 采集引擎输出 snake_case 原始字段，桌面端统一转成共享 camelCase 类型（契约 §3）。
@@ -173,12 +180,19 @@ export function mapPreviewStatus(raw: unknown): PreviewStatus {
       clipboardItems: readNumber(rawCounters['clipboard_items']),
       appEvents: readNumber(rawCounters['app_events']),
       activityMinutes: readNumber(rawCounters['activity_minutes']),
+      frameTotal: readNumber(rawCounters['frame_total']),
+      uiaTexts: readNumber(rawCounters['uia_texts']),
+      dedupedFrames: readNumber(rawCounters['deduped_frames']),
+      skippedPrivacy: readNumber(rawCounters['skipped_privacy']),
     },
   }
   const captureMode = readOptionalString(record['capture_mode'])
   if (captureMode !== undefined) status.captureMode = captureMode
   const minIntervalSeconds = readOptionalNumber(record['min_interval_seconds'])
   if (minIntervalSeconds !== undefined) status.minIntervalSeconds = minIntervalSeconds
+  // 保留帧数：旧引擎 status 里没有 max_frames，缺失保持 undefined（不是 0）。
+  const maxFrames = readOptionalNumber(record['max_frames'])
+  if (maxFrames !== undefined) status.maxFrames = maxFrames
   const uia = mapUiaStatus(record['uia'])
   if (uia !== undefined) status.uia = uia
   const ocr = mapOcrStatus(record['ocr'])
@@ -232,7 +246,17 @@ function mapFrameUia(value: unknown): PreviewUiaInfo | null {
   }
 }
 
-function mapFrame(value: unknown): PreviewFrame {
+/**
+ * 单帧完整记录（`preview.frame`）。既接受裸 record，也接受 `{ frame: {...} }` 信封；
+ * 缺字段一律给安全默认值，旧引擎不会让设置页崩。
+ */
+export function mapPreviewFrameDetail(raw: unknown): PreviewFrameDetail {
+  const record = isRecord(raw) ? raw : {}
+  const rawFrame = record['frame']
+  return mapFrameDetail(isRecord(rawFrame) ? rawFrame : record)
+}
+
+function mapFrameDetail(value: unknown): PreviewFrameDetail {
   const record = isRecord(value) ? value : {}
   return {
     id: readString(record['id']),
@@ -256,6 +280,79 @@ function mapFrame(value: unknown): PreviewFrame {
     elementsPreview: mapUiaNodes(record['elements_preview']),
     ocr: mapOcr(record['ocr']),
   }
+}
+
+function mapFrame(value: unknown): PreviewFrame {
+  return mapFrameDetail(value)
+}
+
+/** `preview.history` 的单条摘要：不含 thumb / text / ocr.text / elements_preview。 */
+function mapFrameSummary(value: unknown): PreviewFrameSummary {
+  const record = isRecord(value) ? value : {}
+  return {
+    id: readString(record['id']),
+    ts: readString(record['ts']),
+    trigger: readString(record['trigger']),
+    triggerDetail: readString(record['trigger_detail']),
+    process: readString(record['process']),
+    title: readString(record['title']),
+    textSource: readString(record['text_source']),
+    textChars: readNumber(record['text_chars']),
+    textHead: readString(record['text_head']),
+    ocrEngine: readString(record['ocr_engine']),
+    ocrChars: readNumber(record['ocr_chars']),
+    ocrMs: readNumber(record['ocr_ms']),
+    elements: readNumber(record['elements']),
+    // 与整帧一致：旧引擎缺 aligned 时按已对齐处理。
+    aligned: readBoolean(record['aligned'], true),
+    dedupedHits: readNumber(record['deduped_hits']),
+  }
+}
+
+/** `preview.history` 结果：缺 total 时退回实际帧数，缺 capacity 时为 0。 */
+export function mapPreviewHistory(raw: unknown): PreviewHistory {
+  const record = isRecord(raw) ? raw : {}
+  const frames = readArray(record['frames']).map(mapFrameSummary)
+  return {
+    total: readNumber(record['total'], frames.length),
+    capacity: readNumber(record['capacity'], 0),
+    frames,
+  }
+}
+
+function mapWindowEntry(value: unknown): PreviewWindowEntry {
+  const record = isRecord(value) ? value : {}
+  return {
+    hwnd: readNumber(record['hwnd']),
+    title: readString(record['title']),
+    process: readString(record['process']),
+    pid: readNumber(record['pid']),
+  }
+}
+
+/** `preview.windows`：非 Windows / 枚举失败时 available=false，frames 为空。 */
+export function mapPreviewWindows(raw: unknown): PreviewWindows {
+  const record = isRecord(raw) ? raw : {}
+  return {
+    available: readBoolean(record['available']),
+    detail: readString(record['detail']),
+    windows: readArray(record['windows']).map(mapWindowEntry),
+  }
+}
+
+/** `preview.capture`：ok=false 时 id 必须为空串，reason 是中文原因。 */
+export function mapPreviewCaptureResult(raw: unknown): PreviewCaptureResult {
+  const record = isRecord(raw) ? raw : {}
+  return {
+    ok: readBoolean(record['ok'], record['success'] === true),
+    id: readString(record['id']),
+    reason: readString(record['reason']),
+  }
+}
+
+/** `preview.frame` 事件载荷：与 `preview.history` 里的条目同构。 */
+export function mapPreviewEventPayload(raw: unknown): PreviewEventPayload {
+  return mapFrameSummary(raw)
 }
 
 export function mapPreviewFrames(raw: unknown): PreviewFrames {
@@ -423,6 +520,7 @@ export function toPreviewConfigPatch(patch: PreviewConfigPatch): Record<string, 
     result['min_interval_seconds'] = patch.minIntervalSeconds
   }
   if (patch.captureMode !== undefined) result['capture_mode'] = patch.captureMode
+  if (patch.maxFrames !== undefined) result['max_frames'] = patch.maxFrames
   if (patch.ocrEngine !== undefined) result['ocr_engine'] = patch.ocrEngine
   if (patch.ocrLang !== undefined) result['ocr_lang'] = patch.ocrLang
   if (patch.ocrScale !== undefined) result['ocr_scale'] = patch.ocrScale

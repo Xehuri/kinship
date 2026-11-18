@@ -279,6 +279,8 @@ export interface PreviewStatus {
   intervalSeconds: number
   minIntervalSeconds?: number
   captureMode?: string
+  /** 保留帧数（环形缓冲容量，引擎 `max_frames`）；旧引擎缺失为 undefined。 */
+  maxFrames?: number
   platform: string
   privacy: string
   sources: Record<PreviewSourceKey, PreviewSourceState>
@@ -289,6 +291,14 @@ export interface PreviewStatus {
     clipboardItems: number
     appEvents: number
     activityMinutes: number
+    /** 累计成功存储的帧数（引擎 `counters.frame_total`）。 */
+    frameTotal: number
+    /** UIA 文本命中次数（引擎 `counters.uia_texts`）。 */
+    uiaTexts: number
+    /** 内容去重命中的帧数（引擎 `counters.deduped_frames`）。 */
+    dedupedFrames: number
+    /** 隐私进程门跳过的帧数（引擎 `counters.skipped_privacy`）。 */
+    skippedPrivacy: number
   }
   uia?: PreviewUiaStatus
   ocr?: PreviewOcrStatus
@@ -341,6 +351,90 @@ export interface PreviewFrame {
 export interface PreviewFrames {
   frames: PreviewFrame[]
   total: number
+}
+
+/**
+ * 采集历史条目（`preview.history` / `preview.frame` 事件共用）：
+ * 只含轻量摘要，不含 thumb / text / ocr.text / elements_preview。新 -> 旧。
+ */
+export interface PreviewFrameSummary {
+  readonly id: string
+  readonly ts: string
+  readonly trigger: string
+  readonly triggerDetail: string
+  readonly process: string
+  readonly title: string
+  readonly textSource: string
+  readonly textChars: number
+  /** 文本摘要（引擎截断后的头部），列表用它显示一行预览。 */
+  readonly textHead: string
+  readonly ocrEngine: string
+  readonly ocrChars: number
+  readonly ocrMs: number
+  readonly elements: number
+  readonly aligned: boolean
+  readonly dedupedHits: number
+}
+
+/** `preview.history`：当前保存的帧（新 -> 旧）与环形缓冲容量。 */
+export interface PreviewHistory {
+  readonly total: number
+  readonly capacity: number
+  readonly frames: readonly PreviewFrameSummary[]
+}
+
+/** `preview.frame`：单帧完整记录（字段是 PreviewFrame 的超集，正文/OCR/元素必有键）。 */
+export interface PreviewFrameDetail {
+  readonly id: string
+  readonly ts: string
+  readonly thumb: string
+  readonly width: number
+  readonly height: number
+  readonly changeRatio: number
+  readonly process: string
+  readonly title: string
+  readonly trigger: string
+  readonly triggerDetail: string
+  readonly textSource: string
+  readonly text: string
+  readonly textChars: number
+  readonly textHash: string
+  readonly aligned: boolean
+  readonly dedupedHits: number
+  readonly uia: PreviewUiaInfo | null
+  readonly elementsPreview: readonly PreviewUiaNode[]
+  readonly ocr: PreviewOcr | null
+}
+
+/** `preview.windows` 的窗口条目（枚举成功时的顶层可见窗口）。 */
+export interface PreviewWindowEntry {
+  readonly hwnd: number
+  readonly title: string
+  readonly process: string
+  readonly pid: number
+}
+
+/** `preview.windows`：非 Windows / 枚举失败时 available=false + 中文 detail。 */
+export interface PreviewWindows {
+  readonly available: boolean
+  readonly detail: string
+  readonly windows: readonly PreviewWindowEntry[]
+}
+
+/** `preview.capture`：立即采集一帧的结果；ok=false 时 id 为空串。 */
+export interface PreviewCaptureResult {
+  readonly ok: boolean
+  readonly id: string
+  readonly reason: string
+}
+
+/** `axeuh:preview:event` 的载荷：事件只带摘要。 */
+export type PreviewEventPayload = PreviewFrameSummary
+
+/** `axeuh:preview:uia-test` 入参：hwnd=0 表示当前前台窗口。 */
+export interface PreviewUiaTestOptions {
+  hwnd?: number
+  maxElements?: number
 }
 
 export interface PreviewAppRow {
@@ -397,6 +491,8 @@ export interface PreviewConfigPatch {
   minIntervalSeconds?: number
   /** 采集模式：事件驱动（event）或固定间隔（interval）。 */
   captureMode?: PreviewCaptureMode
+  /** 保留帧数（环形缓冲容量，1..60）；对应引擎 `max_frames`。 */
+  maxFrames?: number
   ocrEngine?: PreviewOcrEngineId
   /** 空串表示跟随引擎默认语言。 */
   ocrLang?: string
