@@ -22,6 +22,8 @@ from test_pc_preview_fakes import (
     FakeCapturer,
     FakeClipboard,
     FakeUia,
+    FakeWindows,
+    fake_window,
     make_service,
     solid_image,
 )
@@ -973,3 +975,282 @@ def test_run_stdio_emits_status_events_when_enabled():
     assert events[0]["data"]["version"] == VERSION
     responses = [item for item in payloads if item.get("id") == 19]
     assert responses and responses[0]["ok"] is True
+
+
+# ============================================================
+# 采集历史 / 单帧详情 / 立即采集 / 窗口枚举 / 预览帧事件
+# ============================================================
+
+# preview.history 摘要字段顺序（契约 §1.1 + text_head）
+SUMMARY_FIELDS = [
+    "id",
+    "ts",
+    "trigger",
+    "trigger_detail",
+    "process",
+    "title",
+    "text_source",
+    "text_chars",
+    "ocr_engine",
+    "ocr_chars",
+    "ocr_ms",
+    "elements",
+    "aligned",
+    "deduped_hits",
+    "text_head",
+]
+
+
+def test_preview_history_empty(preview):
+    """没有帧时 history 返回 total=0 + 环形缓冲容量。"""
+    service = preview()
+    handler, _manager = make_handler(preview=service)
+
+    result = handler.dispatch(request(60, "preview.history"))["result"]
+
+    assert result == {"total": 0, "capacity": 20, "frames": []}
+
+
+def test_preview_history_summary_fields(preview):
+    """history 摘要字段顺序固定，不含缩略图与正文。"""
+    service = preview()
+    assert service.capture_once() is True
+    handler, _manager = make_handler(preview=service)
+
+    result = handler.dispatch(request(61, "preview.history", {"limit": 5}))["result"]
+
+    assert list(result) == ["total", "capacity", "frames"]
+    assert result["total"] == 1
+    assert result["capacity"] == 20
+    summary = result["frames"][0]
+    assert list(summary) == SUMMARY_FIELDS
+    for forbidden in ("thumb", "text", "ocr", "elements_preview", "uia"):
+        assert forbidden not in summary
+    assert summary["id"] == service.history()["frames"][0]["id"]
+    assert summary["trigger"] == "manual"
+    assert summary["elements"] == 2
+
+
+def test_preview_history_limit_clamp_and_bad_params(preview):
+    """limit 超上限被夹紧，非整数按 invalid_params 返回。"""
+    service = preview()
+    assert service.capture_once() is True
+    handler, _manager = make_handler(preview=service)
+
+    clamped = handler.dispatch(request(62, "preview.history", {"limit": 999}))["result"]
+    assert len(clamped["frames"]) == 1
+
+    bad = handler.dispatch(request(63, "preview.history", {"limit": "很多"}))
+    assert bad["ok"] is False
+    assert bad["error"]["code"] == "invalid_params"
+
+
+def test_preview_frame_rpc_returns_full_record(preview):
+    """preview.frame 返回完整帧（含缩略图 / 正文 / 元素表）。"""
+    service = preview()
+    assert service.capture_once() is True
+    frame_id = service.history()["frames"][0]["id"]
+    handler, _manager = make_handler(preview=service)
+
+    record = handler.dispatch(request(64, "preview.frame", {"id": frame_id}))["result"]
+
+    assert record["id"] == frame_id
+    assert record["thumb"].startswith("data:image/jpeg;base64,")
+    assert record["text"]
+    assert record["elements_preview"][0]["role"] == "Window"
+    assert record["trigger"] == "manual"
+
+
+def test_preview_frame_rpc_missing_or_bad_params(preview):
+    """不存在 / 已淘汰 / 缺参数都按 invalid_params + 中文原因返回。"""
+    service = preview()
+    handler, _manager = make_handler(preview=service)
+
+    response = handler.dispatch(request(65, "preview.frame", {"id": "f404"}))
+    assert response["ok"] is False
+    assert response["error"] == {
+        "code": "invalid_params",
+        "message": "预览帧不存在或已被淘汰",
+    }
+
+    missing = handler.dispatch(request(66, "preview.frame", {}))
+    assert missing["error"]["code"] == "invalid_params"
+    blank = handler.dispatch(request(67, "preview.frame", {"id": "   "}))
+    assert blank["error"]["code"] == "invalid_params"
+
+
+def test_preview_capture_rpc_success(preview):
+    """preview.capture 立即采集一帧（trigger=manual）并返回帧 id。"""
+    service = preview()
+    handler, _manager = make_handler(preview=service)
+
+    result = handler.dispatch(request(68, "preview.capture"))["result"]
+
+    assert set(result) == {"ok", "id", "reason"}
+    assert result["ok"] is True
+    assert result["reason"] == ""
+    assert result["id"] == service.history()["frames"][0]["id"]
+    assert service.history()["frames"][0]["trigger"] == "manual"
+
+
+def test_preview_capture_rpc_reports_reason(preview):
+    """未启用时给中文原因，id 为空串。"""
+    service = preview()
+    service.update_config({"enabled": False})
+    handler, _manager = make_handler(preview=service)
+
+    result = handler.dispatch(request(69, "preview.capture"))["result"]
+
+    assert result == {"ok": False, "id": "", "reason": "本地数据预览未启用"}
+
+
+def test_preview_windows_rpc_shape(preview):
+    """preview.windows 透出窗口列表，limit 夹紧到 1..50。"""
+    windows = FakeWindows(
+        [
+            fake_window(901, "记事本", "notepad.exe", 4100),
+            fake_window(902, "示例页面", "chrome.exe", 4200),
+        ]
+    )
+    service = preview(windows=windows)
+    handler, _manager = make_handler(preview=service)
+
+    result = handler.dispatch(request(70, "preview.windows", {"limit": 1}))["result"]
+    assert set(result) == {"available", "detail", "windows"}
+    assert result["available"] is True
+    assert result["detail"] == ""
+    assert len(result["windows"]) == 1
+    assert list(result["windows"][0]) == ["hwnd", "title", "process", "pid"]
+    assert windows.limits == [1]
+
+    handler.dispatch(request(71, "preview.windows", {"limit": 999}))
+    assert windows.limits[-1] == 50
+
+
+def test_preview_windows_rpc_off_windows(preview):
+    """非 Windows 平台：available=false + 中文原因 + 空数组。"""
+    from pc_sensor.preview.windows import WindowEnumerator
+
+    service = preview(windows=WindowEnumerator())
+    handler, _manager = make_handler(preview=service)
+
+    result = handler.dispatch(request(72, "preview.windows"))["result"]
+
+    assert result["available"] is False
+    assert result["windows"] == []
+    assert "Windows" in result["detail"]
+
+
+def test_preview_uia_test_passes_hwnd_through(preview):
+    """preview.uia.test 把 hwnd 透传给读取器（界面「选择窗口」用）。"""
+    uia = FakeUia(text="目标窗口文本")
+    service = preview(uia=uia)
+    handler, _manager = make_handler(preview=service)
+
+    result = handler.dispatch(
+        request(73, "preview.uia.test", {"hwnd": 5678, "max_elements": 1})
+    )["result"]
+
+    assert result["ok"] is True
+    assert uia.read_hwnds == [5678]
+    assert len(result["snapshot"]["nodes"]) == 1
+
+
+def test_preview_status_includes_max_frames(preview):
+    """preview.status 透出 max_frames 供「保留帧数」控件回显。"""
+    service = preview()
+    handler, _manager = make_handler(preview=service)
+
+    assert handler.dispatch(request(74, "preview.status"))["result"]["max_frames"] == 20
+
+    handler.dispatch(
+        request(
+            75,
+            "preview.config.set",
+            {"patch": {"max_frames": 7, "enabled": False}},
+        )
+    )
+
+    assert handler.dispatch(request(76, "preview.status"))["result"]["max_frames"] == 7
+
+
+# ---- preview.frame 事件 ----
+
+
+def test_attach_preview_events_pushes_frame_summary(preview):
+    """注册监听后，新帧事件与 preview.history 条目同构。"""
+    service = preview()
+    handler, _manager = make_handler(preview=service)
+    out = io.BytesIO()
+    assert ipc.attach_preview_events(handler, ipc.LineWriter(out)) is True
+
+    assert service.capture_once() is True
+
+    payloads = _decode_lines(out)
+    assert payloads == [
+        {"event": "preview.frame", "data": service.history()["frames"][0]}
+    ]
+    assert list(payloads[0]["data"]) == SUMMARY_FIELDS
+
+
+def test_attach_preview_events_without_preview():
+    """预览服务不可用时返回 False，且不写任何行。"""
+    handler, _manager = make_handler(preview=None)
+    out = io.BytesIO()
+
+    assert ipc.attach_preview_events(handler, ipc.LineWriter(out)) is False
+    assert _decode_lines(out) == []
+
+
+def test_attach_preview_events_ignores_service_without_listener():
+    """预览实现没有 set_frame_listener 时返回 False（旧引擎兼容）。"""
+
+    class _BarePreview:
+        def history(self, limit=30):
+            return {"total": 0, "capacity": 0, "frames": []}
+
+    handler, _manager = make_handler(preview=_BarePreview())
+    out = io.BytesIO()
+
+    assert ipc.attach_preview_events(handler, ipc.LineWriter(out)) is False
+
+
+def test_attach_preview_events_write_failure_keeps_capture(preview):
+    """事件写失败（管道断开）只记日志，采集照常成功。"""
+    service = preview()
+    handler, _manager = make_handler(preview=service)
+
+    class _BrokenOut:
+        def write(self, _data):
+            raise OSError("管道已断")
+
+        def flush(self):
+            pass
+
+    assert ipc.attach_preview_events(handler, ipc.LineWriter(_BrokenOut())) is True
+    assert service.capture_once() is True
+    assert service.history()["total"] == 1
+
+
+def test_run_stdio_pushes_preview_frame_events(preview):
+    """stdio 主循环里 preview.capture 会先推事件、再回响应。"""
+    service = preview()
+    handler, _manager = make_handler(preview=service)
+    lines = io.BytesIO(
+        b'{"id": 80, "method": "preview.capture", "params": {}}\n'
+        b'{"id": 81, "method": "shutdown", "params": {}}\n'
+    )
+    out = io.BytesIO()
+
+    code = ipc.run_stdio(lines, out, handler, status_interval=None)
+
+    assert code == 0
+    payloads = _decode_lines(out)
+    assert payloads[0]["event"] == "ready"
+    events = [item for item in payloads if item.get("event") == "preview.frame"]
+    assert len(events) == 1
+    assert events[0]["data"]["trigger"] == "manual"
+    responses = {item["id"]: item for item in payloads if "id" in item}
+    assert responses[80]["result"]["ok"] is True
+    assert responses[80]["result"]["id"] == events[0]["data"]["id"]
+    assert responses[81]["ok"] is True

@@ -6,7 +6,8 @@
 - 请求：``{"id": 1, "method": "status.get", "params": {}}``；
 - 响应：``{"id": 1, "ok": true, "result": {...}}``
         ``{"id": 1, "ok": false, "error": {"code": ..., "message": ...}}``；
-- 事件：``{"event": "ready", "data": {...}}`` / ``{"event": "status", "data": {...}}``；
+- 事件：``{"event": "ready", "data": {...}}`` / ``{"event": "status", "data": {...}}``
+        / ``{"event": "preview.frame", "data": {...}}``；
 - stdin EOF 表示父进程已退出，本模块负责优雅收尾。
 
 设计要点：
@@ -51,6 +52,11 @@ CLIPBOARD_LIMIT_DEFAULT = 20
 ACTIVITY_MINUTES_DEFAULT = 30
 # 手动 UIA 测试返回的节点条数上限
 UIA_TEST_NODES_MAX = 200
+# 预览历史（preview.history）与窗口枚举（preview.windows）的默认 / 上限条数
+HISTORY_LIMIT_DEFAULT = 30
+HISTORY_LIMIT_MAX = 60
+WINDOWS_LIMIT_DEFAULT = 20
+WINDOWS_LIMIT_MAX = 50
 
 # 契约 §1 冻结的错误码
 ERROR_UNKNOWN_METHOD = "unknown_method"
@@ -219,7 +225,11 @@ class RpcHandler:
             "preview.status": self._preview_status,
             "preview.config.set": self._preview_config_set,
             "preview.frames": self._preview_frames,
+            "preview.history": self._preview_history,
+            "preview.frame": self._preview_frame,
             "preview.frame_image": self._preview_frame_image,
+            "preview.capture": self._preview_capture,
+            "preview.windows": self._preview_windows,
             "preview.apps": self._preview_apps,
             "preview.clipboard": self._preview_clipboard,
             "preview.activity": self._preview_activity,
@@ -509,6 +519,32 @@ class RpcHandler:
         limit = _optional_int(params, "limit", FRAMES_LIMIT_DEFAULT, 1)
         return self._preview().frames(limit)
 
+    def _preview_history(self, params: dict[str, Any]) -> dict[str, Any]:
+        """采集历史的轻量摘要（契约 §1.1，新 -> 旧）。"""
+        limit = _optional_int(
+            params, "limit", HISTORY_LIMIT_DEFAULT, 1, HISTORY_LIMIT_MAX
+        )
+        return self._preview().history(limit)
+
+    def _preview_frame(self, params: dict[str, Any]) -> dict[str, Any]:
+        """单帧完整记录（契约 §1.2）；不存在或已淘汰按 invalid_params 返回。"""
+        frame_id = _require_text(params, "id")
+        record = self._preview().frame(frame_id)
+        if not isinstance(record, dict):
+            raise RpcError(ERROR_INVALID_PARAMS, "预览帧不存在或已被淘汰")
+        return record
+
+    def _preview_capture(self, _params: dict[str, Any]) -> dict[str, Any]:
+        """立即采集一帧（契约 §1.3，trigger 固定 manual）。"""
+        return self._preview().capture_now()
+
+    def _preview_windows(self, params: dict[str, Any]) -> dict[str, Any]:
+        """可见且有标题的顶层窗口（契约 §1.4）。"""
+        limit = _optional_int(
+            params, "limit", WINDOWS_LIMIT_DEFAULT, 1, WINDOWS_LIMIT_MAX
+        )
+        return self._preview().windows(limit)
+
     def _preview_frame_image(self, params: dict[str, Any]) -> dict[str, Any]:
         """预览帧全图（base64 JPEG）；帧不存在按 invalid_params 返回。"""
         frame_id = _require_text(params, "id")
@@ -746,6 +782,36 @@ def pump_status_events(
         stop_event.wait(poll)
 
 
+def attach_preview_events(handler: RpcHandler, writer: LineWriter) -> bool:
+    """把 ``preview.frame`` 事件接到 LineWriter（契约 §1.6）。
+
+    由 :func:`run_stdio` 在创建 writer 后调用一次。预览服务不可用、或实现里
+    没有 ``set_frame_listener`` 时只记日志并返回 False，不影响协议主流程；
+    事件写失败只记日志，不影响采集。
+    """
+    try:
+        service = handler.context.preview_getter()
+    except Exception as e:  # noqa: BLE001 - 预览不可用不影响 JSON-RPC 主流程
+        logger.info("预览服务不可用，不推送 preview.frame 事件: %s", e)
+        return False
+    setter = getattr(service, "set_frame_listener", None)
+    if not callable(setter):
+        return False
+
+    def _push(summary: Any) -> None:
+        payload = summary if isinstance(summary, dict) else {}
+        if not writer.write({"event": "preview.frame", "data": payload}):
+            logger.warning("preview.frame 事件写入失败，已丢弃（采集不受影响）")
+
+    try:
+        setter(_push)
+    except Exception as e:  # noqa: BLE001 - 注册失败只记日志，不影响请求循环
+        logger.warning("注册 preview.frame 事件监听失败: %s", e)
+        return False
+    logger.info("已注册 preview.frame 事件推送")
+    return True
+
+
 # ============================================================
 # 主循环
 # ============================================================
@@ -777,6 +843,8 @@ def run_stdio(
     stop_event = shutdown_event if shutdown_event is not None else handler.shutdown_event
     writer = LineWriter(io_out)
     writer.write(handler.ready_event())
+    # 预览帧事件：新帧存入后主动推一行（写失败只记日志，不影响采集）
+    attach_preview_events(handler, writer)
 
     status_thread: threading.Thread | None = None
     if status_interval and status_interval > 0:

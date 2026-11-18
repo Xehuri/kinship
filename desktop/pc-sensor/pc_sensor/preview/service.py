@@ -28,7 +28,7 @@ import sys
 import threading
 import time
 from datetime import datetime
-from typing import Any
+from typing import Any, Callable
 
 from .activity import (
     ACTIVITY_RETAIN_MINUTES,
@@ -48,6 +48,11 @@ from .clipboard import ClipboardReader
 from .ocr import OCRChain, normalize_text
 from .store import APP_EVENT_LIMIT, PreviewStore
 from .uia import UiaReader
+from .windows import (
+    WINDOWS_LIMIT_DEFAULT,
+    WINDOWS_LIMIT_MAX,
+    WindowEnumerator,
+)
 
 logger = logging.getLogger("pc_sensor.preview.service")
 
@@ -58,8 +63,8 @@ PRIVACY_NOTICE = "所有预览数据仅保存在本机内存，不上传服务�
 TEXT_MAX_CHARS = 4000
 # UI Automation 文本少于该字符数视为"薄文本"，需要 OCR 兜底
 MIN_UIA_CHARS = 40
-# 帧上附带的结构化节点条数上限（供界面展示元素表）
-ELEMENTS_PREVIEW_LIMIT = 40
+# 帧上附带的结构化节点条数上限（供界面展示元素表；详情视图需要较多节点）
+ELEMENTS_PREVIEW_LIMIT = 120
 # OCR 最小间隔（秒）：两个触发之间太近就复用上一次结果或跳过 OCR
 OCR_MIN_INTERVAL_SECONDS = 8.0
 # 输入停顿判定阈值（秒）：空闲后恢复输入视为一次"打字停顿"
@@ -150,6 +155,30 @@ STOP_TIMEOUT = 5.0
 # 帧 / 剪贴板接口的 limit 上限
 FRAMES_LIMIT_MAX = 30
 CLIPBOARD_LIMIT_MAX = 100
+# 预览历史（preview.history）的默认 / 上限条数（契约 §1.1）
+HISTORY_LIMIT_DEFAULT = 30
+HISTORY_LIMIT_MAX = 60
+# 摘要里的正文开头长度（列表行展示用，压成单行）
+TEXT_HEAD_MAX_CHARS = 120
+# preview.history 与 preview.frame 事件的摘要字段顺序（契约 §1.1 的字段在前，
+# text_head 是追加字段）
+FRAME_SUMMARY_FIELDS = (
+    "id",
+    "ts",
+    "trigger",
+    "trigger_detail",
+    "process",
+    "title",
+    "text_source",
+    "text_chars",
+    "ocr_engine",
+    "ocr_chars",
+    "ocr_ms",
+    "elements",
+    "aligned",
+    "deduped_hits",
+    "text_head",
+)
 
 
 def _now() -> datetime:
@@ -204,6 +233,43 @@ def _text_hash(text: str) -> str:
     if not normalized:
         return ""
     return hashlib.sha1(normalized.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def text_head(text: Any, limit: int = TEXT_HEAD_MAX_CHARS) -> str:
+    """把正文压成一行摘要：换行与连续空白压成单空格，最多 limit 个字符。"""
+    collapsed = " ".join(str(text or "").split())
+    return collapsed[: max(0, int(limit))]
+
+
+def frame_summary(frame: dict[str, Any]) -> dict[str, Any]:
+    """把完整帧压成摘要（``preview.history`` 条目 / ``preview.frame`` 事件 data）。
+
+    字段与顺序见契约 §1.1：不含 ``thumb`` / ``text`` / ``ocr.text`` /
+    ``elements_preview``，也不含以下划线开头的内部字段。``text_head`` 是追加
+    字段（正文前 120 字，压成单行）。缺失字段一律降级为空串或 0（旧帧不崩）。
+    """
+    payload = frame if isinstance(frame, dict) else {}
+    uia = payload.get("uia")
+    ocr = payload.get("ocr")
+    uia_info = uia if isinstance(uia, dict) else {}
+    ocr_info = ocr if isinstance(ocr, dict) else {}
+    return {
+        "id": str(payload.get("id") or ""),
+        "ts": str(payload.get("ts") or ""),
+        "trigger": str(payload.get("trigger") or ""),
+        "trigger_detail": str(payload.get("trigger_detail") or ""),
+        "process": str(payload.get("process") or ""),
+        "title": str(payload.get("title") or ""),
+        "text_source": str(payload.get("text_source") or ""),
+        "text_chars": _clamp_int(payload.get("text_chars"), 0, 2**31 - 1, 0),
+        "ocr_engine": str(ocr_info.get("engine") or ""),
+        "ocr_chars": _clamp_int(ocr_info.get("chars"), 0, 2**31 - 1, 0),
+        "ocr_ms": _clamp_int(ocr_info.get("ms"), 0, 2**31 - 1, 0),
+        "elements": _clamp_int(uia_info.get("elements"), 0, 2**31 - 1, 0),
+        "aligned": bool(payload.get("aligned", True)),
+        "deduped_hits": _clamp_int(payload.get("deduped_hits"), 0, 2**31 - 1, 0),
+        "text_head": text_head(payload.get("text")),
+    }
 
 
 def _normalize_skip_processes(raw: Any) -> list[str]:
@@ -317,6 +383,8 @@ class PreviewService:
         activity: Any | None = None,
         apps: Any | None = None,
         uia: Any | None = None,
+        windows: Any | None = None,
+        on_frame: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         """创建服务但不启动调度线程。
 
@@ -324,6 +392,8 @@ class PreviewService:
             config_path: preview_config.json 路径；空串表示不持久化。
             capturer / ocr_chain / clipboard / activity / apps / uia: 可注入替身
                 （测试用），默认使用真实平台实现。
+            windows: 窗口枚举器替身（``preview.windows`` 用），缺省用 Windows 实现。
+            on_frame: 新帧存入后的回调（事件推送用）；只接收摘要，异常会被吞掉。
         """
         self._config_path = str(config_path or "")
         self._lock = threading.RLock()
@@ -338,6 +408,8 @@ class PreviewService:
         self._activity = activity if activity is not None else ActivitySampler()
         self._apps = apps if apps is not None else AppTimelineTracker()
         self._uia = uia if uia is not None else UiaReader()
+        self._windows = windows if windows is not None else WindowEnumerator()
+        self._frame_listener = on_frame
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         # 采集与探针基线
@@ -346,6 +418,8 @@ class PreviewService:
         self._last_probe_ratio = 0.0
         self._last_text_hash = ""
         self._last_screen_error = ""
+        # 最近一次采集未保存新帧的中文原因（preview.capture 用）
+        self._last_capture_error = ""
         # 调度时间戳（monotonic 秒）
         self._last_fast_poll = 0.0
         self._last_probe_at = 0.0
@@ -693,7 +767,38 @@ class PreviewService:
         """手动触发一次屏幕采集（含 UIA / OCR），返回是否保存了新帧。"""
         with self._lock:
             config = copy.deepcopy(self._config)
-        return self._capture_screen(config, str(trigger or "manual"), str(detail or ""))
+        frame_id = self._capture_screen(
+            config, str(trigger or "manual"), str(detail or "")
+        )
+        return bool(frame_id)
+
+    def capture_now(self) -> dict[str, Any]:
+        """立即采集一帧（trigger 固定 ``manual``，契约 §1.3）。
+
+        Returns:
+            ``{"ok": bool, "id": str, "reason": str}``；失败时 ``id`` 为空串，
+            ``reason`` 是可直接展示的中文原因（未启用 / 屏幕源关闭 / 隐私进程
+            命中 / 截屏失败等）。
+        """
+        with self._lock:
+            config = copy.deepcopy(self._config)
+        if not config.get("enabled"):
+            return {"ok": False, "id": "", "reason": "本地数据预览未启用"}
+        frame_id = self._capture_screen(config, "manual", "手动采集")
+        if frame_id:
+            return {"ok": True, "id": frame_id, "reason": ""}
+        return {
+            "ok": False,
+            "id": "",
+            "reason": self._last_capture_error or "本次采集未产生新帧",
+        }
+
+    def _capture_failed(self, reason: str, *, log: bool = False) -> str:
+        """记录本次采集未出帧的中文原因，返回空帧 id。"""
+        self._last_capture_error = str(reason or "")
+        if log:
+            self._note_screen_failure(self._last_capture_error)
+        return ""
 
     def _capture_screen(
         self,
@@ -701,23 +806,25 @@ class PreviewService:
         trigger: str,
         detail: str = "",
         image: Any = None,
-    ) -> bool:
-        """采集一帧：隐私门 -> 同帧配对 -> UIA/OCR -> 去重 -> 存内存。"""
+    ) -> str:
+        """采集一帧：隐私门 -> 同帧配对 -> UIA/OCR -> 去重 -> 存内存。
+
+        Returns:
+            新帧 id；未保存新帧时返回空串，中文原因写入 ``_last_capture_error``。
+        """
         sources = self._sources(config)
         if not sources.get("screen"):
-            return False
+            return self._capture_failed("屏幕帧数据源已关闭")
         capturer = self._capturer
         if not _safe_available(capturer):
-            return False
+            return self._capture_failed(_safe_detail(capturer) or "截屏后端不可用")
         if image is None:
             try:
                 image = capturer.grab()
             except Exception as e:  # noqa: BLE001 - 截屏失败不中断调度
-                self._note_screen_failure(f"截屏异常: {e}")
-                return False
+                return self._capture_failed(f"截屏失败: {e}", log=True)
         if image is None:
-            self._note_screen_failure("未获取到屏幕图像")
-            return False
+            return self._capture_failed("截屏失败: 未获取到屏幕图像", log=True)
         before = self._foreground_info()
         process = str(before.get("process") or "")
         title = str(before.get("title") or "")
@@ -725,7 +832,7 @@ class PreviewService:
             self._store.inc_skipped_privacy()
             self._pending.clear()
             logger.info("命中隐私进程名单，跳过本次采集: %s", process)
-            return False
+            return self._capture_failed("命中隐私进程名单，已跳过本次采集")
         try:
             ratio = (
                 1.0
@@ -762,15 +869,14 @@ class PreviewService:
             self._store.note_trigger(trigger)
             self._finish_capture(image, text_hash)
             logger.info("文本内容未变化，触发已挂到上一帧: %s", trigger)
-            return False
+            return self._capture_failed("文本内容未变化，触发已挂到上一帧")
         try:
             thumb = capturer.to_data_url(
                 capturer.encode_jpeg(image, THUMB_MAX_WIDTH, THUMB_QUALITY)
             )
             full_jpeg = capturer.encode_jpeg(image, FULL_MAX_WIDTH, FULL_QUALITY)
         except Exception as e:  # noqa: BLE001 - 编码失败不保存该帧
-            self._note_screen_failure(f"编码屏幕图像失败: {e}")
-            return False
+            return self._capture_failed(f"编码屏幕图像失败: {e}", log=True)
         width, height = image.size
         frame = {
             "ts": _iso(_now()),
@@ -792,11 +898,36 @@ class PreviewService:
             "elements_preview": self._elements_preview(uia_snapshot),
             "ocr": self._ocr_frame_info(ocr_result),
         }
-        self._store.add_frame(frame, jpeg=full_jpeg)
+        frame_id = self._store.add_frame(frame, jpeg=full_jpeg)
+        frame["id"] = frame_id
         self._store.note_trigger(trigger)
         self._finish_capture(image, text_hash)
         self._last_screen_error = ""
-        return True
+        self._last_capture_error = ""
+        # 只在新帧真的存入后推送事件；去重命中已在上面提前返回
+        self._notify_frame(frame_summary(frame))
+        return frame_id
+
+    # ---- 帧事件 ----
+
+    def set_frame_listener(
+        self,
+        listener: Callable[[dict[str, Any]], None] | None,
+    ) -> None:
+        """注册新帧回调（线程安全）；传 None 取消注册。"""
+        with self._lock:
+            self._frame_listener = listener
+
+    def _notify_frame(self, summary: dict[str, Any]) -> None:
+        """把新帧摘要推给监听器；异常只记日志，不影响采集。"""
+        with self._lock:
+            listener = self._frame_listener
+        if listener is None:
+            return
+        try:
+            listener(summary)
+        except Exception as e:  # noqa: BLE001 - 事件推送失败绝不影响采集
+            logger.warning("推送预览帧事件失败: %s", e)
 
     def _finish_capture(self, image: Any, text_hash: str) -> None:
         """一次采集尝试结束后的公共收尾（基线、时间戳、待处理触发）。"""
@@ -1057,6 +1188,12 @@ class PreviewService:
             "capture_mode": str(config.get("capture_mode") or "event"),
             "interval_seconds": int(config.get("interval_seconds") or 0),
             "min_interval_seconds": int(config.get("min_interval_seconds") or 0),
+            "max_frames": _clamp_int(
+                config.get("max_frames"),
+                MAX_FRAMES_MIN,
+                MAX_FRAMES_MAX,
+                DEFAULT_PREVIEW_CONFIG["max_frames"],
+            ),
             "platform": sys.platform,
             "privacy": PRIVACY_NOTICE,
             "sources": {
@@ -1119,6 +1256,55 @@ class PreviewService:
             "ok": True,
             "frames": self._store.frames(count),
             "total": self._store.frame_count(),
+        }
+
+    def history(self, limit: int = HISTORY_LIMIT_DEFAULT) -> dict[str, Any]:
+        """采集历史的轻量摘要（新 -> 旧，契约 §1.1）。
+
+        Returns:
+            ``{"total": 当前保存帧数, "capacity": 环形缓冲容量, "frames": [摘要]}``；
+            摘要不含缩略图、正文、OCR 正文与元素表。
+        """
+        count = _clamp_int(limit, 1, HISTORY_LIMIT_MAX, HISTORY_LIMIT_DEFAULT)
+        return {
+            "total": self._store.frame_count(),
+            "capacity": self._store.frames_capacity,
+            "frames": [
+                frame_summary(record) for record in self._store.frames(count)
+            ],
+        }
+
+    def frame(self, frame_id: str) -> dict[str, Any] | None:
+        """按 id 取单帧完整记录（契约 §1.2）；不存在或已淘汰返回 None。"""
+        return self._store.frame(frame_id)
+
+    def windows(self, limit: int = WINDOWS_LIMIT_DEFAULT) -> dict[str, Any]:
+        """可见且有标题的顶层窗口（契约 §1.4）。
+
+        非 Windows / 枚举失败时返回 ``available=False`` + 中文 ``detail`` +
+        空数组，绝不抛出异常。
+        """
+        count = _clamp_int(limit, 1, WINDOWS_LIMIT_MAX, WINDOWS_LIMIT_DEFAULT)
+        lister = getattr(self._windows, "list", None)
+        if not callable(lister):
+            return {"available": False, "detail": "窗口枚举不可用", "windows": []}
+        try:
+            result = lister(count)
+        except Exception as e:  # noqa: BLE001 - 枚举失败只降级为不可用
+            logger.warning("枚举顶层窗口失败: %s", e)
+            return {"available": False, "detail": f"窗口枚举失败: {e}", "windows": []}
+        if not isinstance(result, dict):
+            return {"available": False, "detail": "窗口枚举结果无效", "windows": []}
+        raw_windows = result.get("windows")
+        entries: list[dict[str, Any]] = []
+        if isinstance(raw_windows, list):
+            for item in raw_windows:
+                if isinstance(item, dict):
+                    entries.append(dict(item))
+        return {
+            "available": bool(result.get("available")),
+            "detail": str(result.get("detail") or ""),
+            "windows": entries[:count],
         }
 
     def frame_image(self, frame_id: str) -> bytes | None:

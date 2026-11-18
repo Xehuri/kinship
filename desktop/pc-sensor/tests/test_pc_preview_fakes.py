@@ -279,6 +279,36 @@ class FakeApps:
         return dict(self._current) if self._current else None
 
 
+class FakeWindows:
+    """假窗口枚举器：返回预置窗口列表，可模拟不可用 / 异常（preview.windows）。"""
+
+    def __init__(self, windows=None, *, available=True, detail="", error="") -> None:
+        self.windows = list(windows or [])
+        self._available = bool(available)
+        self.detail_text = str(detail)
+        self.error = str(error)
+        self.calls = 0
+        self.limits: list[int] = []
+
+    def list(self, limit=20):
+        self.calls += 1
+        self.limits.append(int(limit))
+        if self.error:
+            raise RuntimeError(self.error)
+        if not self._available:
+            return {"available": False, "detail": self.detail_text, "windows": []}
+        return {
+            "available": True,
+            "detail": self.detail_text,
+            "windows": [dict(item) for item in self.windows[: int(limit)]],
+        }
+
+
+def fake_window(hwnd: int, title: str, process: str, pid: int) -> dict:
+    """构造一条窗口条目（字段顺序与契约 §1.4 一致）。"""
+    return {"hwnd": hwnd, "title": title, "process": process, "pid": pid}
+
+
 def solid_image(color=(240, 240, 240), size=(1600, 900)) -> Image.Image:
     """生成纯色测试图像（只在内存中，不落盘）。"""
     return Image.new("RGB", size, color)
@@ -292,6 +322,7 @@ def make_service(tmp_path, **overrides) -> PreviewService:
     overrides.setdefault("activity", FakeActivity())
     overrides.setdefault("apps", FakeApps())
     overrides.setdefault("uia", FakeUia())
+    overrides.setdefault("windows", FakeWindows())
     return PreviewService(
         str(tmp_path / "preview_config.json"),
         **overrides,

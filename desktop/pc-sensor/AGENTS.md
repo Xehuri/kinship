@@ -15,6 +15,7 @@ Windows 上由桌面端内置的采集引擎：采集前台窗口 / 无人 / 锁
 | `pc_sensor/window_tracker.py` / `idle_tracker.py` / `secret_store.py` | 前台窗口 / 空闲锁屏 / DPAPI |
 | `pc_sensor/preview/` | 本地预览（截屏、UI Automation 结构化文本、可切换 OCR、剪贴板、活跃度、应用时间线），零上传、只存内存 |
 | `pc_sensor/preview/uia.py` | Windows 可访问性树读取：懒导入、独立工作线程 + 超时隔离、stdout 守卫 |
+| `pc_sensor/preview/windows.py` | Windows 顶层窗口枚举（ctypes user32，`preview.windows` 用）；非 Windows 直接不可用、不碰 `ctypes.windll` |
 | `pc_sensor/preview/ocr.py` | 可切换 OCR 引擎链：`auto/winsdk/tesseract/rapidocr/off` |
 | `tests/` | pytest 单元/集成测试（Linux 可跑，Windows-only 用 skip 标注） |
 

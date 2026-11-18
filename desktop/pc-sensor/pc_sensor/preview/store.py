@@ -139,6 +139,11 @@ class PreviewStore:
         """当前保存的帧数。"""
         return len(self._frames)
 
+    @property
+    def frames_capacity(self) -> int:
+        """帧环形缓冲的容量（未保存满时也返回配置上限）。"""
+        return self._frames.capacity
+
     def frames(self, limit: int = 12) -> list[dict[str, Any]]:
         """返回最近 limit 帧（新 -> 旧），不含全图字节。"""
         count = max(1, int(limit))
@@ -149,6 +154,19 @@ class PreviewStore:
             {key: value for key, value in item.items() if not key.startswith("_")}
             for item in selected
         ]
+
+    def frame(self, frame_id: str) -> dict[str, Any] | None:
+        """按 id 取单帧完整记录；不存在或已淘汰返回 None。"""
+        target = str(frame_id)
+        with self._lock:
+            for item in self._frames.snapshot():
+                if str(item.get("id")) == target:
+                    return {
+                        key: value
+                        for key, value in item.items()
+                        if not key.startswith("_")
+                    }
+        return None
 
     def frame_bytes(self, frame_id: str) -> bytes | None:
         """按 id 取全图 JPEG 字节；不存在或已淘汰返回 None。"""

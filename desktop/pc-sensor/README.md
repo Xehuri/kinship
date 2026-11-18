@@ -16,7 +16,8 @@
 - 数据上报（`POST /api/pc/sync`）与 SPA 认证代理（`auth.token`）
 - 本地数据预览（零上传）：事件驱动采集、屏幕帧 + 变化检测、**UI Automation
   结构化文本**、可切换 OCR 引擎、剪贴板、输入活跃度、前台应用时间线
-- stdio JSON-RPC：配置读写、启停、登录测试、日志尾部、配对、预览数据
+- stdio JSON-RPC：配置读写、启停、登录测试、日志尾部、配对、预览数据（含采集历史 /
+  单帧详情 / 立即采集 / 顶层窗口枚举）
 
 ## 运行方式
 
@@ -48,7 +49,7 @@ python pc_sensor_app.py --stdio --data-dir /tmp/pc-sensor-data
 - 传输：子进程 stdin/stdout，UTF-8，每行一条 JSON；单行上限 16 MiB；stderr 只留异常输出。
 - 请求：`{"id": 1, "method": "status.get", "params": {}}`
 - 响应：`{"id": 1, "ok": true, "result": {...}}` 或 `{"id": 1, "ok": false, "error": {"code": "...", "message": "..."}}`
-- 事件：`{"event": "ready", "data": {...}}`（启动就绪）、`{"event": "status", "data": {...}}`（每 2 秒 + 状态变化）
+- 事件：`{"event": "ready", "data": {...}}`（启动就绪）、`{"event": "status", "data": {...}}`（每 2 秒 + 状态变化）、`{"event": "preview.frame", "data": {...}}`（每存入一帧推一次，data 为 `preview.history` 的摘要条目）
 - 错误码：`unknown_method` / `invalid_params` / `internal`；内部异常不会让进程退出。
 - stdin EOF = 父进程已退出，引擎优雅收尾后退出。
 - **stdout 只允许协议行**：依赖库（uiautomation、onnxruntime）会往 stdout 打日志，
@@ -65,7 +66,11 @@ python pc_sensor_app.py --stdio --data-dir /tmp/pc-sensor-data
 | `logs.tail` | 读取运行日志尾部 |
 | `pair.enroll` | 用 8 位配对码换取设备 Token |
 | `preview.status` / `preview.config.set` / `preview.frames` / `preview.frame_image` / `preview.apps` / `preview.clipboard` / `preview.activity` | 本地数据预览 |
-| `preview.uia.test` | 手动读一次当前前台窗口的可访问性树（界面「测试读取 UIA」按钮；返回快照或中文原因） |
+| `preview.history` | 采集历史摘要（新 -> 旧，`limit` 默认 30、夹紧 1–60）：`{total, capacity, frames}` |
+| `preview.frame` | 按 `id` 取单帧完整记录；不存在或已淘汰 → `invalid_params` +「预览帧不存在或已被淘汰」 |
+| `preview.capture` | 立即采集一帧（trigger 固定 `manual`）：`{ok, id, reason}`，失败给中文原因 |
+| `preview.windows` | 枚举可见且有标题的顶层窗口（`limit` 默认 20、夹紧 1–50）；非 Windows 返回不可用 + 中文原因 |
+| `preview.uia.test` | 手动读一次指定窗口（`hwnd`，0=前台）的可访问性树（界面「测试读取 UIA」按钮；返回快照或中文原因） |
 | `shutdown` | 优雅退出 |
 
 桌面端侧实现在 `desktop/src/main/lib/sensor-rpc.ts` 与 `sensor-supervisor.ts`。
@@ -135,6 +140,51 @@ python pc_sensor_app.py --stdio --data-dir /tmp/pc-sensor-data
 | 剪贴板文本 | Windows 原生 API；Linux 回退 xclip/wl-paste/xsel | **关**（隐私） |
 | 输入活跃度 | Windows `GetLastInputInfo`，按分钟统计 | 开（非 Windows 不可用） |
 
+### 采集历史与详情（RPC 字段）
+
+界面右栏「采集历史 + 单帧详情」对应的四个方法，数据全部来自内存环形缓冲：
+
+**`preview.history`**：`{"limit"?: int}`（默认 30，夹紧 1–60）→
+`{"total": 当前帧数, "capacity": 环形缓冲容量(= 配置 max_frames), "frames": [FrameSummary, ...]}`，
+`frames` 按**新 -> 旧**排列。`FrameSummary` 字段（顺序固定，不含
+`thumb` / `text` / `ocr.text` / `elements_preview`，也不含 `_` 开头的内部字段）：
+
+```
+id, ts, trigger, trigger_detail, process, title,
+text_source, text_chars,
+ocr_engine, ocr_chars, ocr_ms,
+elements, aligned, deduped_hits,
+text_head
+```
+
+`text_head` 是该帧融合文本的前 120 字（换行与连续空白压成单空格），用于列表行摘要；
+没有文本时为空串。`elements` 来自 `uia.elements`（UIA 树真实节点数）。
+
+**`preview.frame`**：`{"id": "<帧 id>"}`（必填非空）→ 该帧完整记录：`id / ts / thumb /
+width / height / change_ratio / process / title / trigger / trigger_detail / text_source /
+text / text_chars / text_hash / aligned / deduped_hits / uia{...} / elements_preview[] /
+ocr{engine,ms,lang,chars,truncated,text,detail}`；帧不存在或已被淘汰返回
+`error.code=invalid_params`、`message="预览帧不存在或已被淘汰"`。单帧元素表最多 120 条
+（`elements_preview`），即使每个字段都顶到 UIA 的 2048 字符上限，单帧 JSON 约 2.1 MiB，
+仍远低于 16 MiB 的单行协议上限（典型单帧约 10 KiB）。
+
+**`preview.capture`**：`{}` → `{"ok": bool, "id": str, "reason": str}`，立即采集一帧
+（`trigger` 固定 `manual`，硬检查点，不参与内容去重）。失败时 `ok=false`、`id=""`，
+`reason` 是中文原因：`本地数据预览未启用` / `屏幕帧数据源已关闭` / `命中隐私进程名单，已跳过本次采集` /
+`截屏失败: ...` / 截屏后端自己的说明（如「没有图形显示」）。
+
+**`preview.windows`**：`{"limit"?: int}`（默认 20，夹紧 1–50）→
+`{"available": bool, "detail": str, "windows": [{"hwnd", "title", "process", "pid"}]}`。
+只列可见且有标题的顶层窗口（ctypes `EnumWindows` + `IsWindowVisible` + 进程名），
+按「进程名 + 标题」去重；非 Windows 或枚举失败时 `available=false` + 中文 `detail` + 空数组。
+
+**事件 `preview.frame`**：每次**成功存入**一帧后引擎主动写一行
+`{"event": "preview.frame", "data": FrameSummary}`，data 与 `preview.history` 条目同构
+（`LineWriter` 线程安全写；写失败只记日志、不影响采集）；内容去重命中（只是把触发挂到
+上一帧）**不推送**。
+
+`preview.status` 另带 `max_frames`（int，1–60），供界面「保留帧数」控件回显。
+
 ### OCR 引擎
 
 | id | 实现 | 说明 |
@@ -158,7 +208,7 @@ OCR 输入优先用「焦点窗口区域 + 原生分辨率」的图（拿不到�
 | interval_seconds | `60` | 事件模式=空闲兜底间隔；固定间隔模式=采集间隔，5–600 秒 |
 | min_interval_seconds | `3` | 软触发去抖，1–60 秒 |
 | min_change_ratio | `0.02` | 画面变化探针阈值（0–1） |
-| max_frames | `20` | 内存保留帧数（1–60） |
+| max_frames | `20` | 内存保留帧数（1–60）：既是环形缓冲容量，也是 `preview.history` 的 `capacity` 与界面「保留帧数」控件上限；超出后最旧的帧被淘汰，其 `preview.frame` 返回「预览帧不存在或已被淘汰」 |
 | max_clipboard | `30` | 内存保留剪贴板条数（1–100） |
 | ocr_engine | `auto` | `auto` / `winsdk` / `tesseract` / `rapidocr` / `off` |
 | ocr_lang | `""` | 空串=引擎默认；如 `chi_sim+eng`、`zh-Hans` |
