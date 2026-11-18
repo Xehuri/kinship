@@ -18,6 +18,12 @@ import {
   makeNetworkApplyResult,
   makeNetworkLayer,
   makeNetworkState,
+  makePreviewActivity,
+  makePreviewApps,
+  makePreviewClipboard,
+  makePreviewFrame,
+  makePreviewFrames,
+  makePreviewStatus,
   makeSensorConfig,
   makeSensorStatus,
   removeDesktopApi,
@@ -34,7 +40,13 @@ interface SettingsApiMock {
   getSensorStatus: ReturnType<typeof vi.fn>
   onStatusChanged: ReturnType<typeof vi.fn>
   saveSensorConfig: ReturnType<typeof vi.fn>
-  openSensorPanel: ReturnType<typeof vi.fn>
+  getPreviewStatus: ReturnType<typeof vi.fn>
+  savePreviewConfig: ReturnType<typeof vi.fn>
+  getPreviewFrames: ReturnType<typeof vi.fn>
+  getPreviewFrameImage: ReturnType<typeof vi.fn>
+  getPreviewApps: ReturnType<typeof vi.fn>
+  getPreviewClipboard: ReturnType<typeof vi.fn>
+  getPreviewActivity: ReturnType<typeof vi.fn>
   restartSensor: ReturnType<typeof vi.fn>
   testSensorLogin: ReturnType<typeof vi.fn>
   openLogs: ReturnType<typeof vi.fn>
@@ -110,7 +122,28 @@ function makeSettingsApi(): SettingsApiMock {
       ok: true,
       data: { ...sensorConfig, ...patch },
     })),
-    openSensorPanel: vi.fn().mockResolvedValue({ ok: true, data: undefined }),
+    getPreviewStatus: vi.fn().mockResolvedValue({ ok: true, data: makePreviewStatus() }),
+    savePreviewConfig: vi.fn().mockImplementation(async () => ({
+      ok: true,
+      data: makePreviewStatus(),
+    })),
+    getPreviewFrames: vi.fn().mockResolvedValue({
+      ok: true,
+      data: makePreviewFrames([makePreviewFrame()]),
+    }),
+    getPreviewFrameImage: vi.fn().mockResolvedValue({
+      ok: true,
+      data: { id: 'f3', mime: 'image/jpeg', base64: 'AAAA' },
+    }),
+    getPreviewApps: vi.fn().mockResolvedValue({ ok: true, data: makePreviewApps() }),
+    getPreviewClipboard: vi.fn().mockResolvedValue({
+      ok: true,
+      data: makePreviewClipboard(),
+    }),
+    getPreviewActivity: vi.fn().mockResolvedValue({
+      ok: true,
+      data: makePreviewActivity(),
+    }),
     restartSensor: vi.fn().mockResolvedValue({ ok: true, data: makeSensorStatus() }),
     testSensorLogin: vi.fn().mockResolvedValue({
       ok: true,
@@ -399,14 +432,36 @@ describe('SettingsView', () => {
     expect(wrapper.find('[data-test="sensor-username"]').exists()).toBe(true)
   })
 
-  it('opens the sensor panel through the desktop API', async () => {
+  it('adds the data preview section after the PC sensor section', async () => {
     const api = makeSettingsApi()
     const wrapper = await mountSettings(api)
 
-    await wrapper.find('[data-test="open-panel"]').trigger('click')
+    const navLabels = wrapper.findAll('.rail__item').map((item) => item.text())
+    const sensorIndex = navLabels.findIndex((label) => label.includes('PC 采集端'))
+    expect(sensorIndex).toBeGreaterThanOrEqual(0)
+    expect(navLabels[sensorIndex + 1]).toContain('数据预览')
+    expect(wrapper.find('[data-test="nav-preview"]').attributes('aria-label')).toBe('数据预览')
+
+    const section = wrapper.find('#section-preview')
+    expect(section.exists()).toBe(true)
+    expect(section.text()).toContain('数据预览')
+    expect(section.text()).toContain('仅本机')
+    expect(section.text()).toContain('不上传服务器')
+    expect(section.find('[data-test="preview-privacy"]').text()).toContain('不上传')
+  })
+
+  it('jumps to the data preview section from the sensor status card', async () => {
+    const api = makeSettingsApi()
+    const wrapper = await mountSettings(api)
+
+    await wrapper.find('[data-test="open-preview"]').trigger('click')
     await flushPromises()
 
-    expect(api.openSensorPanel).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-test="nav-preview"]').classes()).toContain('is-active')
+    expect(wrapper.find('[data-test="data-preview-panel"]').exists()).toBe(true)
+    expect(api.getPreviewStatus).toHaveBeenCalled()
+
+    wrapper.unmount()
   })
 
   it('surfaces an auth failure in the persistent health strip and status card', async () => {

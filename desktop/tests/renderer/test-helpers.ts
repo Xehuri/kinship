@@ -6,6 +6,12 @@ import type {
   NetworkApplyResult,
   NetworkLayer,
   NetworkStateView,
+  PreviewActivity,
+  PreviewApps,
+  PreviewClipboard,
+  PreviewFrame,
+  PreviewFrames,
+  PreviewStatus,
   SensorConfigView,
   SensorStatus,
   ServerTestResult,
@@ -89,9 +95,95 @@ export function makeSensorStatus(overrides: Partial<SensorStatus> = {}): SensorS
     state: 'stopped',
     enabled: true,
     running: false,
-    port: 18888,
     ...overrides,
   }
+}
+
+export function makePreviewStatus(overrides: Partial<PreviewStatus> = {}): PreviewStatus {
+  return {
+    enabled: true,
+    intervalSeconds: 20,
+    platform: 'win32',
+    privacy: '所有预览数据仅保存在本机内存，不上传服务器',
+    sources: {
+      screen: { enabled: true, available: true, engine: 'mss', detail: '' },
+      ocr: { enabled: true, available: true, engine: 'winsdk', detail: '' },
+      apps: { enabled: true, available: true, detail: '' },
+      clipboard: { enabled: false, available: true, detail: '' },
+      activity: { enabled: true, available: true, detail: '' },
+    },
+    counters: {
+      frames: 3,
+      skippedFrames: 7,
+      ocrTexts: 2,
+      clipboardItems: 0,
+      appEvents: 24,
+      activityMinutes: 5,
+    },
+    lastFrameAt: '2026-11-18T12:30:00+08:00',
+    ...overrides,
+  }
+}
+
+export function makePreviewFrame(overrides: Partial<PreviewFrame> = {}): PreviewFrame {
+  return {
+    id: 'f3',
+    ts: '2026-11-18T12:30:00+08:00',
+    thumb: 'data:image/jpeg;base64,AAAA',
+    width: 1920,
+    height: 1080,
+    changeRatio: 0.32,
+    process: 'chrome.exe',
+    title: '页面标题',
+    ocr: {
+      engine: 'winsdk',
+      ms: 120,
+      lang: 'zh-Hans',
+      chars: 321,
+      truncated: false,
+      text: '这是一段识别出来的屏幕文字。',
+    },
+    ...overrides,
+  }
+}
+
+export function makePreviewFrames(
+  frames: readonly PreviewFrame[] = [makePreviewFrame()],
+  overrides: Partial<PreviewFrames> = {},
+): PreviewFrames {
+  return { frames: [...frames], total: frames.length, ...overrides }
+}
+
+export function makePreviewApps(overrides: Partial<PreviewApps> = {}): PreviewApps {
+  return {
+    available: true,
+    current: { process: 'chrome.exe', title: '当前页面', seconds: 12 },
+    events: [
+      {
+        ts: '2026-11-18T12:29:00+08:00',
+        process: 'chrome.exe',
+        title: '页面标题',
+        seconds: 120,
+      },
+    ],
+    today: [{ process: 'chrome.exe', title: '页面标题', seconds: 3600, share: 0.62 }],
+    totalSeconds: 5800,
+    ...overrides,
+  }
+}
+
+export function makePreviewClipboard(overrides: Partial<PreviewClipboard> = {}): PreviewClipboard {
+  return { available: true, enabled: false, items: [], ...overrides }
+}
+
+export function makePreviewActivity(
+  overrides: Partial<PreviewActivity> = {},
+): PreviewActivity {
+  const minutes = Array.from({ length: 30 }, (_, index) => ({
+    minute: `12:${String(index).padStart(2, '0')}`,
+    activeSeconds: index % 3 === 0 ? 0 : 30,
+  }))
+  return { available: true, idleSeconds: 12, minutes, ...overrides }
 }
 
 export function makeBootstrap(overrides: Partial<Bootstrap> = {}): Bootstrap {

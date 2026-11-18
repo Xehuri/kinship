@@ -25,7 +25,6 @@ interface SetupApiMock {
   saveSensorConfig: ReturnType<typeof vi.fn>
   inspectCertificate: ReturnType<typeof vi.fn>
   trustCertificate: ReturnType<typeof vi.fn>
-  openSensorPanel: ReturnType<typeof vi.fn>
   restartSensor: ReturnType<typeof vi.fn>
   showMain: ReturnType<typeof vi.fn>
 }
@@ -62,7 +61,6 @@ function makeApi(bootstrap = makeBootstrap()): SetupApiMock {
     })),
     inspectCertificate: vi.fn(),
     trustCertificate: vi.fn(),
-    openSensorPanel: vi.fn().mockResolvedValue({ ok: true, data: undefined }),
     restartSensor: vi.fn().mockResolvedValue({ ok: true, data: makeBootstrap().sensorStatus }),
     showMain: vi.fn().mockResolvedValue({ ok: true, data: undefined }),
   }
@@ -127,6 +125,8 @@ describe('SetupView', () => {
     expect(
       (wrapper.find('#scf-server-url').element as HTMLInputElement).value,
     ).toBe(TEST_SERVER_URL)
+    expect(wrapper.find('[data-test="open-panel-setup"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="setup-preview-hint"]').text()).toContain('数据预览')
 
     await wrapper.find('[data-test="finish-setup"]').trigger('click')
     await flushPromises()

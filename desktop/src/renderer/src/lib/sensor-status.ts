@@ -29,16 +29,6 @@ const STATES: Record<SensorState, SensorStateMeta> = {
     tone: 'ok',
     description: '采集端正在采集并上报 PC 状态。',
   },
-  external: {
-    label: '外部实例',
-    tone: 'accent',
-    description: '检测到由其他进程启动的采集端实例。',
-  },
-  conflict: {
-    label: '端口冲突',
-    tone: 'danger',
-    description: '采集端端口被占用，可能已有另一个实例在运行。',
-  },
   'runtime-missing': {
     label: '缺少运行时',
     tone: 'danger',

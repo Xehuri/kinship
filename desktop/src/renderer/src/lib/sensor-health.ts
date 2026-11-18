@@ -25,7 +25,7 @@ export interface LoginTestView {
 }
 
 function isLive(state: SensorStatus['state'] | undefined): boolean {
-  return state === 'running' || state === 'external'
+  return state === 'running'
 }
 
 function loginDetail(status: SensorStatus): string {
@@ -109,10 +109,10 @@ export function buildSensorHealth(
     }
   }
 
-  if (status.state === 'crashed' || status.state === 'conflict') {
+  if (status.state === 'crashed') {
     return {
       tone: 'danger',
-      title: status.state === 'crashed' ? '采集端已崩溃' : '采集端端口冲突',
+      title: '采集端已崩溃',
       detail: status.lastError ?? meta.description,
       live: false,
       canTestLogin: false,

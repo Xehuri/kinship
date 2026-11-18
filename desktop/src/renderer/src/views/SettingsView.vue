@@ -11,6 +11,7 @@ import {
   MonitorCog,
   Network,
   Rocket,
+  ScanEye,
   ShieldAlert,
   TriangleAlert,
 } from 'lucide-vue-next'
@@ -26,6 +27,7 @@ import { useDesktopApi } from '../composables/useDesktopApi'
 import { useSensorStatus } from '../composables/useSensorStatus'
 import { useToast } from '../composables/useToast'
 import AppMark from '../components/AppMark.vue'
+import DataPreviewPanel from '../components/DataPreviewPanel.vue'
 import LogViewerPanel from '../components/LogViewerPanel.vue'
 import NetworkLayersEditor from '../components/NetworkLayersEditor.vue'
 import ResetConfirmDialog from '../components/ResetConfirmDialog.vue'
@@ -43,7 +45,7 @@ import {
   validateSensorForm,
 } from '../lib/sensor-form'
 
-type SectionId = 'network' | 'sensor' | 'startup' | 'about' | 'reset'
+type SectionId = 'network' | 'sensor' | 'preview' | 'startup' | 'about' | 'reset'
 
 interface NavItem {
   id: SectionId
@@ -54,6 +56,7 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   { id: 'network', label: '网络', icon: Network },
   { id: 'sensor', label: 'PC 采集端', icon: MonitorCog },
+  { id: 'preview', label: '数据预览', icon: ScanEye },
   { id: 'startup', label: '启动与行为', icon: Rocket },
   { id: 'about', label: '关于', icon: Info },
   { id: 'reset', label: '重置', icon: ShieldAlert },
@@ -83,7 +86,6 @@ const windowPrefsSaving = ref<keyof WindowPreferences | null>(null)
 const windowPrefsError = ref<string | null>(null)
 const loginConfirm = ref(false)
 const clearingLogin = ref(false)
-const panelBusy = ref(false)
 const restartBusy = ref(false)
 const logsBusy = ref(false)
 const backBusy = ref(false)
@@ -351,14 +353,6 @@ async function confirmClearLogin(): Promise<void> {
   toast.success('已清除当前服务器的网页登录状态')
 }
 
-async function openPanel(): Promise<void> {
-  panelBusy.value = true
-  const response = await api.openSensorPanel()
-  panelBusy.value = false
-  if (response.ok) toast.success('已打开采集端面板')
-  else toast.error(response.error)
-}
-
 async function restartSensor(): Promise<void> {
   restartBusy.value = true
   loginTestResult.value = null
@@ -612,11 +606,10 @@ async function backToMain(): Promise<void> {
                 :server-url="activeAddress"
                 :login-busy="loginTestBusy"
                 :login-result="loginTestResult"
-                :panel-busy="panelBusy"
                 :restart-busy="restartBusy"
                 :logs-busy="logsBusy"
                 @test-login="testSensorLogin"
-                @open-panel="openPanel"
+                @open-preview="jumpTo('preview')"
                 @restart="restartSensor"
                 @open-logs="openLogViewer"
                 @open-log-folder="openLogsFolder"
@@ -639,6 +632,19 @@ async function backToMain(): Promise<void> {
               <div class="divider" />
 
               <SensorConfigFields :form="sensorForm" :server-url="activeAddress" />
+            </div>
+          </section>
+
+          <section id="section-preview" class="settings-section" aria-labelledby="preview-title">
+            <div class="section-heading">
+              <h2 id="preview-title">数据预览</h2>
+              <p>
+                直接查看 PC 采集端在本机采集到的屏幕帧、OCR、应用时长、剪贴板与活跃度。数据只在本机内存，不上传服务器。
+              </p>
+            </div>
+
+            <div class="settings-panel">
+              <DataPreviewPanel :active="activeSection === 'preview'" />
             </div>
           </section>
 

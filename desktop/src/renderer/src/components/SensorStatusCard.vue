@@ -7,8 +7,8 @@ import {
   CircleCheck,
   FolderOpen,
   LoaderCircle,
-  MonitorCog,
   RotateCcw,
+  ScanEye,
   ScrollText,
   TriangleAlert,
   Wifi,
@@ -31,7 +31,6 @@ const props = withDefaults(
     serverUrl: string
     loginBusy?: boolean
     loginResult?: LoginTestView | null
-    panelBusy?: boolean
     restartBusy?: boolean
     logsBusy?: boolean
   }>(),
@@ -39,7 +38,6 @@ const props = withDefaults(
     statusError: null,
     loginBusy: false,
     loginResult: null,
-    panelBusy: false,
     restartBusy: false,
     logsBusy: false,
   },
@@ -47,7 +45,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   (event: 'test-login'): void
-  (event: 'open-panel'): void
+  (event: 'open-preview'): void
   (event: 'restart'): void
   (event: 'open-logs'): void
   (event: 'open-log-folder'): void
@@ -55,9 +53,7 @@ const emit = defineEmits<{
 
 const meta = computed(() => sensorStateMeta(props.status?.state))
 const connection = computed(() => sensorConnectionView(props.status))
-const isLive = computed(
-  () => props.status?.state === 'running' || props.status?.state === 'external',
-)
+const isLive = computed(() => props.status?.state === 'running')
 
 const connectionIcon = computed<Component>(() => {
   if (connection.value.tone === 'ok') return CircleCheck
@@ -71,9 +67,6 @@ const queueLabel = computed(() =>
 )
 const lastEventLabel = computed(() =>
   props.status?.lastEventAt ? formatDateTime(props.status.lastEventAt) : '暂无',
-)
-const portLabel = computed(() =>
-  props.status?.port ? String(props.status.port) : '—',
 )
 const authTitle = computed(() => authErrorTitle(props.status?.authError))
 const loginResultDetail = computed(() =>
@@ -103,10 +96,6 @@ const loginResultDetail = computed(() =>
       <div class="sensor-fact">
         <dt>最后事件</dt>
         <dd>{{ lastEventLabel }}</dd>
-      </div>
-      <div class="sensor-fact">
-        <dt>本机端口</dt>
-        <dd class="mono">{{ portLabel }}</dd>
       </div>
       <div class="sensor-fact sensor-fact--wide">
         <dt>上报服务器</dt>
@@ -189,13 +178,11 @@ const loginResultDetail = computed(() =>
       <button
         type="button"
         class="btn btn--sm"
-        data-test="open-panel"
-        :disabled="panelBusy"
-        @click="emit('open-panel')"
+        data-test="open-preview"
+        @click="emit('open-preview')"
       >
-        <LoaderCircle v-if="panelBusy" class="spinner" :size="14" :stroke-width="2" />
-        <MonitorCog v-else :size="14" :stroke-width="2" />
-        打开采集端面板
+        <ScanEye :size="14" :stroke-width="2" />
+        打开数据预览
       </button>
       <button
         type="button"

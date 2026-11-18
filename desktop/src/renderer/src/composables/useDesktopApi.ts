@@ -11,6 +11,13 @@ import type {
   NetworkConfig,
   NetworkConfigSaveResult,
   NetworkStateView,
+  PreviewActivity,
+  PreviewApps,
+  PreviewClipboard,
+  PreviewConfigPatch,
+  PreviewFrameImage,
+  PreviewFrames,
+  PreviewStatus,
   SensorConfigPatch,
   SensorConfigView,
   SensorLoginTestResult,
@@ -137,7 +144,20 @@ export function useDesktopApi(): DesktopBridge {
     restartSensor: (): Promise<IpcResult<SensorStatus>> => invoke(api?.restartSensor?.bind(api)),
     testSensorLogin: (): Promise<IpcResult<SensorLoginTestResult>> =>
       invoke(api?.testSensorLogin?.bind(api)),
-    openSensorPanel: (): Promise<IpcResult<void>> => invoke(api?.openSensorPanel?.bind(api)),
+    getPreviewStatus: (): Promise<IpcResult<PreviewStatus>> =>
+      invoke(api?.getPreviewStatus?.bind(api)),
+    savePreviewConfig: (patch: PreviewConfigPatch): Promise<IpcResult<PreviewStatus>> =>
+      invoke(api?.savePreviewConfig?.bind(api, patch)),
+    getPreviewFrames: (limit?: number): Promise<IpcResult<PreviewFrames>> =>
+      invoke(api?.getPreviewFrames?.bind(api, limit)),
+    getPreviewFrameImage: (id: string): Promise<IpcResult<PreviewFrameImage>> =>
+      invoke(api?.getPreviewFrameImage?.bind(api, id)),
+    getPreviewApps: (limit?: number): Promise<IpcResult<PreviewApps>> =>
+      invoke(api?.getPreviewApps?.bind(api, limit)),
+    getPreviewClipboard: (limit?: number): Promise<IpcResult<PreviewClipboard>> =>
+      invoke(api?.getPreviewClipboard?.bind(api, limit)),
+    getPreviewActivity: (minutes?: number): Promise<IpcResult<PreviewActivity>> =>
+      invoke(api?.getPreviewActivity?.bind(api, minutes)),
     openLogs: (): Promise<IpcResult<void>> => invoke(api?.openLogs?.bind(api)),
     readLogs: (lines?: number): Promise<IpcResult<LogsReadResult>> =>
       invoke(api?.readLogs?.bind(api, lines)),

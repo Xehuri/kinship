@@ -8,7 +8,6 @@ import {
   CircleAlert,
   CircleCheck,
   LoaderCircle,
-  MonitorCog,
   TriangleAlert,
   Wifi,
 } from 'lucide-vue-next'
@@ -37,7 +36,7 @@ const enteringMain = ref(false)
 const finished = ref(false)
 const saveError = ref<string | null>(null)
 const runtimeWarning = ref<string | null>(null)
-const sensorBusy = ref<'panel' | 'restart' | null>(null)
+const sensorBusy = ref<'restart' | null>(null)
 const networkState = ref<NetworkStateView>({ config: { layers: [] }, statuses: [] })
 const activeAddress = ref('')
 const networkSaved = ref(false)
@@ -141,17 +140,6 @@ async function goNext(): Promise<void> {
 function goBack(): void {
   if (saving.value || finished.value) return
   step.value = 1
-}
-
-async function openPanel(): Promise<void> {
-  sensorBusy.value = 'panel'
-  const response = await api.openSensorPanel()
-  sensorBusy.value = null
-  if (response.ok) {
-    toast.success('已打开采集端面板')
-  } else {
-    toast.error(response.error)
-  }
 }
 
 async function restartSensor(): Promise<void> {
@@ -327,17 +315,9 @@ async function enterMain(): Promise<void> {
 
             <SensorConfigFields :form="sensorForm" :server-url="sensorServerUrl">
               <template #actions>
-                <button
-                  type="button"
-                  class="btn btn--sm"
-                  data-test="open-panel-setup"
-                  :disabled="sensorBusy !== null"
-                  @click="openPanel"
-                >
-                  <LoaderCircle v-if="sensorBusy === 'panel'" class="spinner" :size="14" :stroke-width="2" />
-                  <MonitorCog v-else :size="14" :stroke-width="2" />
-                  打开采集端面板
-                </button>
+                <p class="setup-preview-hint" data-test="setup-preview-hint">
+                  数据预览在桌面设置页的「数据预览」分区查看；预览数据只保存在本机内存，不上传服务器。
+                </p>
                 <button
                   type="button"
                   class="btn btn--sm"
@@ -584,6 +564,14 @@ async function enterMain(): Promise<void> {
   color: var(--text-faint);
   font-size: 11px;
   overflow-wrap: anywhere;
+}
+
+.setup-preview-hint {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--text-faint);
+  font-size: var(--text-xs);
+  line-height: 1.65;
 }
 
 .setup-success {
