@@ -361,6 +361,357 @@
     cursor: pointer;
     color: var(--text-secondary);
   }
+
+  /* ========== 数据预览 ========== */
+  .preview-privacy {
+    background: #0d1117;
+    border-color: #2d333b;
+  }
+  .preview-privacy-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    font-weight: 600;
+    margin-bottom: 8px;
+  }
+  .preview-lock {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    color: var(--green);
+  }
+  .preview-privacy p {
+    font-size: 12px;
+    line-height: 1.7;
+    color: var(--text-secondary);
+  }
+  .preview-privacy strong { color: var(--text); font-weight: 600; }
+
+  .preview-inline-note {
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--text-secondary);
+    margin-top: 10px;
+  }
+  .preview-inline-note:empty { margin-top: 0; }
+  .preview-inline-note.error { color: var(--red); }
+  .preview-hint { font-size: 11px; color: var(--text-secondary); }
+
+  .preview-source-list {
+    margin-top: 12px;
+    padding-top: 4px;
+    border-top: 1px solid var(--border);
+  }
+  .preview-source-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 7px 0;
+    border-bottom: 1px solid #21262d;
+    font-size: 12px;
+  }
+  .preview-source-row:last-child { border-bottom: none; }
+  .preview-source-name { display: flex; align-items: center; white-space: nowrap; }
+  .preview-source-detail {
+    color: var(--text-secondary);
+    font-size: 11px;
+    text-align: right;
+    flex: 1 1 auto;
+    min-width: 0;
+    word-break: break-word;
+  }
+  .preview-engine-note {
+    display: block;
+    margin-top: 4px;
+    font-size: 11px;
+    font-weight: 400;
+    line-height: 1.5;
+    color: var(--text-secondary);
+  }
+
+  .preview-frame-btn {
+    display: block;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    background: #0d1117;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    overflow: hidden;
+    cursor: zoom-in;
+    transition: border-color 0.2s;
+  }
+  .preview-frame-btn:hover { border-color: var(--accent); }
+  .preview-frame-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .preview-frame-btn[hidden] { display: none; }
+  .preview-frame-btn img { display: block; width: 100%; height: auto; }
+  .preview-frame-empty {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 160px;
+    background: #0d1117;
+    border: 1px dashed var(--border);
+    border-radius: 6px;
+    color: var(--text-secondary);
+    font-size: 13px;
+  }
+  .preview-frame-empty[hidden] { display: none; }
+  .preview-frame-meta {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 2px 20px;
+    margin-top: 12px;
+    font-size: 12px;
+  }
+  .preview-meta-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 0;
+    border-bottom: 1px solid #21262d;
+  }
+  .preview-meta-row.wide { grid-column: 1 / -1; }
+  .preview-meta-key { color: var(--text-secondary); flex-shrink: 0; }
+  .preview-meta-val { color: var(--text); text-align: right; word-break: break-all; }
+
+  .preview-list { display: flex; flex-direction: column; gap: 8px; }
+  .preview-item {
+    background: #0d1117;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+  }
+  .preview-item summary {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 10px;
+    font-size: 12px;
+    cursor: pointer;
+    list-style: none;
+    user-select: none;
+  }
+  .preview-item summary::-webkit-details-marker { display: none; }
+  .preview-item summary::after {
+    content: "展开";
+    flex-shrink: 0;
+    color: var(--accent);
+    font-size: 11px;
+  }
+  .preview-item[open] summary::after { content: "收起"; }
+  .preview-item-title { color: var(--text); }
+  .preview-item-meta {
+    margin-left: auto;
+    color: var(--text-secondary);
+    font-family: 'Consolas', 'Courier New', monospace;
+    font-size: 11px;
+  }
+  .preview-item-body {
+    max-height: 220px;
+    overflow: auto;
+    padding: 0 10px 10px;
+    color: var(--text-secondary);
+    font-family: 'Consolas', 'Courier New', monospace;
+    font-size: 12px;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  .preview-app-row {
+    padding: 8px 0;
+    border-bottom: 1px solid #21262d;
+    font-size: 12px;
+  }
+  .preview-app-row:last-child { border-bottom: none; }
+  .preview-app-head {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 5px;
+  }
+  .preview-app-name {
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .preview-app-pct {
+    flex-shrink: 0;
+    color: var(--text-secondary);
+    font-family: 'Consolas', 'Courier New', monospace;
+    font-size: 11px;
+  }
+  .preview-bar {
+    height: 6px;
+    background: #21262d;
+    border-radius: 3px;
+    overflow: hidden;
+  }
+  .preview-bar > i {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+    border-radius: 3px;
+  }
+  .preview-subhead {
+    margin: 16px 0 4px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+  .preview-event-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 5px 0;
+    border-bottom: 1px solid #21262d;
+    font-size: 12px;
+  }
+  .preview-event-row:last-child { border-bottom: none; }
+  .preview-event-main {
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .preview-event-side {
+    flex-shrink: 0;
+    color: var(--text-secondary);
+    font-family: 'Consolas', 'Courier New', monospace;
+    font-size: 11px;
+  }
+
+  .preview-clip-item {
+    padding: 8px 0;
+    border-bottom: 1px solid #21262d;
+  }
+  .preview-clip-item:last-child { border-bottom: none; }
+  .preview-clip-meta {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 4px;
+    color: var(--text-secondary);
+    font-family: 'Consolas', 'Courier New', monospace;
+    font-size: 11px;
+  }
+  .preview-clip-text {
+    color: var(--text);
+    font-size: 12px;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  .preview-activity-chart {
+    display: flex;
+    align-items: flex-end;
+    gap: 2px;
+    height: 90px;
+    padding-top: 8px;
+  }
+  .preview-activity-bar {
+    flex: 1;
+    min-height: 2px;
+    background: #21262d;
+    border-radius: 1px;
+  }
+  .preview-activity-bar.active { background: var(--green); }
+  .preview-activity-axis {
+    display: flex;
+    justify-content: space-between;
+    margin-top: 6px;
+    color: var(--text-secondary);
+    font-family: 'Consolas', 'Courier New', monospace;
+    font-size: 11px;
+  }
+  .preview-activity-summary {
+    margin-top: 10px;
+    color: var(--text-secondary);
+    font-size: 12px;
+  }
+
+  .preview-empty {
+    padding: 16px 0;
+    text-align: center;
+    color: var(--text-secondary);
+    font-size: 13px;
+  }
+
+  .preview-link {
+    color: var(--accent);
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .preview-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  .preview-export-panel {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+  }
+  .preview-export-panel[hidden] { display: none; }
+  .preview-export-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 8px;
+    color: var(--text-secondary);
+    font-size: 12px;
+  }
+  .preview-export-actions { display: flex; gap: 8px; }
+  .preview-mini-btn {
+    padding: 4px 10px;
+    background: #21262d;
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .preview-mini-btn:hover { border-color: var(--accent); }
+  .preview-export-panel textarea { max-height: 260px; }
+
+  .preview-lightbox {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 32px;
+    background: rgba(1, 4, 9, 0.85);
+    cursor: zoom-out;
+  }
+  .preview-lightbox[hidden] { display: none; }
+  .preview-lightbox img {
+    width: min(100%, 1024px);
+    height: auto;
+    max-height: 100%;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.5);
+  }
+  .preview-lightbox-close {
+    position: absolute;
+    top: 16px;
+    right: 16px;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    background: var(--card);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .preview-lightbox-close:hover { border-color: var(--accent); }
 </style>
 <script src="/static/vendor/chart.umd.min.js"></script>
 </head>
@@ -375,6 +726,7 @@
   <div class="tab" data-tab="events">事件日志</div>
   <div class="tab" data-tab="charts">图表</div>
   <div class="tab" data-tab="logs">运行日志</div>
+  <div class="tab" data-tab="preview">数据预览</div>
 </div>
 
 <!-- ========== 设置面板 ========== -->
@@ -636,6 +988,185 @@
     <div id="log_view" class="log-view">加载中...</div>
     <div class="log-meta" id="log_meta"></div>
   </div>
+</div>
+
+<!-- ========== 数据预览 ========== -->
+<div class="tab-content" id="tab-preview">
+  <div class="card preview-privacy" data-test="preview-privacy">
+    <div class="preview-privacy-head">
+      <svg class="preview-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="3" y="11" width="18" height="11" rx="2"></rect>
+        <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+      </svg>
+      <span>仅本机，不上传</span>
+    </div>
+    <p>屏幕帧、OCR 文本、剪贴板、应用时长与活跃度只保存在<strong>本机内存</strong>，不写磁盘、<strong>不上传</strong>服务器，PC 采集端进程退出后全部消失。导出 JSON 需要手动点击下方按钮，文件只生成在本机。</p>
+  </div>
+
+  <div class="card">
+    <div class="card-title">采集控制</div>
+    <div class="row">
+      <div>
+        <div class="label">启用数据预览采集</div>
+        <div class="desc">关闭后停止采集；已采集的内存数据保留到进程退出</div>
+      </div>
+      <label class="toggle">
+        <input type="checkbox" id="pv_enabled" data-test="preview-enabled" checked>
+        <span class="slider"></span>
+      </label>
+    </div>
+    <div class="row">
+      <div>
+        <div class="label">采集间隔（秒）</div>
+        <div class="desc">屏幕帧与 OCR 的采集周期，5 - 600 秒</div>
+      </div>
+      <input type="number" id="pv_interval" data-test="preview-interval" min="5" max="600" step="1"
+             value="20" style="width:100px">
+    </div>
+    <div class="row">
+      <div>
+        <div class="label">屏幕帧</div>
+        <div class="desc">定时截取当前屏幕，生成 JPEG 缩略图供预览</div>
+      </div>
+      <label class="toggle">
+        <input type="checkbox" id="pv_src_screen" data-test="preview-src-screen" checked>
+        <span class="slider"></span>
+      </label>
+    </div>
+    <div class="row">
+      <div>
+        <div class="label">OCR 文本</div>
+        <div class="desc">对屏幕帧做本地文字识别，需要本机 OCR 引擎</div>
+      </div>
+      <label class="toggle">
+        <input type="checkbox" id="pv_src_ocr" data-test="preview-src-ocr" checked>
+        <span class="slider"></span>
+      </label>
+    </div>
+    <div class="row">
+      <div>
+        <div class="label">应用时长</div>
+        <div class="desc">记录前台窗口切换与今日各进程驻留时长</div>
+      </div>
+      <label class="toggle">
+        <input type="checkbox" id="pv_src_apps" data-test="preview-src-apps" checked>
+        <span class="slider"></span>
+      </label>
+    </div>
+    <div class="row">
+      <div>
+        <div class="label">剪贴板</div>
+        <div class="desc">读取本机剪贴板文本，仅内存保留最近若干条</div>
+      </div>
+      <label class="toggle">
+        <input type="checkbox" id="pv_src_clipboard" data-test="preview-src-clipboard">
+        <span class="slider"></span>
+      </label>
+    </div>
+    <div class="row">
+      <div>
+        <div class="label">活跃度</div>
+        <div class="desc">按分钟统计本机活跃秒数与当前空闲时长</div>
+      </div>
+      <label class="toggle">
+        <input type="checkbox" id="pv_src_activity" data-test="preview-src-activity" checked>
+        <span class="slider"></span>
+      </label>
+    </div>
+    <div class="btn-group">
+      <button class="btn" type="button" id="pv_save" data-test="preview-save">保存预览设置</button>
+    </div>
+    <div class="preview-inline-note" id="pv_save_note" aria-live="polite"></div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">采集状态</div>
+    <div class="status-grid">
+      <div class="stat-item">
+        <div class="stat-value" data-test="preview-count-frames" id="pv_count_frames">--</div>
+        <div class="stat-label">帧数</div>
+      </div>
+      <div class="stat-item">
+        <div class="stat-value" data-test="preview-ocr-engine" id="pv_ocr_engine_box" style="font-size:15px;">
+          <span id="pv_ocr_engine">--</span>
+          <span class="preview-engine-note" id="pv_ocr_note"></span>
+        </div>
+        <div class="stat-label">OCR 引擎</div>
+      </div>
+      <div class="stat-item">
+        <div class="stat-value" data-test="preview-count-apps" id="pv_count_apps">--</div>
+        <div class="stat-label">应用切换</div>
+      </div>
+      <div class="stat-item">
+        <div class="stat-value" data-test="preview-count-clipboard" id="pv_count_clipboard">--</div>
+        <div class="stat-label">剪贴板条数</div>
+      </div>
+    </div>
+    <div class="preview-source-list" id="pv_sources"></div>
+    <div class="preview-inline-note" id="pv_status_err"></div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">最新帧</div>
+    <button class="preview-frame-btn" type="button" id="pv_frame_btn" aria-label="放大查看最新屏幕帧" hidden>
+      <img data-test="preview-frame" id="pv_frame_img" alt="最新屏幕帧">
+    </button>
+    <div class="preview-frame-empty" id="pv_frame_empty">等待采集…</div>
+    <div class="preview-frame-meta" data-test="preview-frame-meta" id="pv_frame_meta"></div>
+    <div class="preview-inline-note" id="pv_frame_err"></div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">OCR 文本</div>
+    <div data-test="preview-ocr-list" id="pv_ocr_list"></div>
+    <div class="preview-inline-note" id="pv_ocr_err"></div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">应用时长</div>
+    <div data-test="preview-apps" id="pv_apps"></div>
+    <div class="preview-inline-note" id="pv_apps_err"></div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">剪贴板</div>
+    <div data-test="preview-clipboard" id="pv_clipboard"></div>
+    <div class="preview-inline-note" id="pv_clip_err"></div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">最近活跃度</div>
+    <div data-test="preview-activity" id="pv_activity"></div>
+    <div class="preview-inline-note" id="pv_activity_err"></div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">导出</div>
+    <div class="desc" style="margin-bottom:12px;">导出当前内存里的预览数据（含缩略图与 OCR 文本，不含全尺寸截图）。文件只生成在本机，不会上传。</div>
+    <div class="btn-group" style="margin-top:0;">
+      <button class="btn" type="button" id="pv_export" data-test="preview-export">导出 JSON</button>
+    </div>
+    <div class="preview-inline-note" id="pv_export_note" aria-live="polite"></div>
+    <div class="preview-inline-note">
+      <span class="preview-link" id="pv_export_text_link" role="button" tabindex="0">下载被拦截？以文本方式查看并复制</span>
+    </div>
+    <div class="preview-export-panel" id="pv_export_panel" hidden>
+      <div class="preview-export-head">
+        <span id="pv_export_name"></span>
+        <span class="preview-export-actions">
+          <button class="preview-mini-btn" type="button" id="pv_export_copy">复制</button>
+          <button class="preview-mini-btn" type="button" id="pv_export_close">关闭</button>
+        </span>
+      </div>
+      <textarea id="pv_export_text" rows="10" readonly spellcheck="false"></textarea>
+    </div>
+  </div>
+</div>
+
+<div class="preview-lightbox" id="pv_lightbox" hidden>
+  <button class="preview-lightbox-close" type="button" id="pv_lightbox_close">关闭</button>
+  <img id="pv_lightbox_img" alt="屏幕帧放大预览">
 </div>
 
 <div class="toast" id="toast"></div>
@@ -1172,6 +1703,614 @@ if (chartDateEl) {
   chartDateEl.value = localToday();
   chartDateEl.addEventListener('change', loadCharts);
 }
+
+// ============ 数据预览（第 6 个 tab） ============
+// 独立 IIFE，复用既有 apiGet / apiPost / escapeHtml / formatDuration；
+// 内部函数统一 pv 前缀，不污染既有全局函数名，也不改动既有 5 个 tab 的逻辑。
+(function () {
+  'use strict';
+
+  const REFRESH_MS = 4000;
+  const SOURCE_KEYS = ['screen', 'ocr', 'apps', 'clipboard', 'activity'];
+  const SOURCE_NAMES = {
+    screen: '屏幕帧',
+    ocr: 'OCR 文本',
+    apps: '应用时长',
+    clipboard: '剪贴板',
+    activity: '活跃度',
+  };
+
+  const tabBtn = document.querySelector('[data-tab="preview"]');
+  const tabEl = document.getElementById('tab-preview');
+  if (!tabBtn || !tabEl) return;
+
+  let timer = null;
+  let formDirty = false;
+  let statusCache = null;
+  let lastFrameSrc = '';
+
+  function $(id) { return document.getElementById(id); }
+  function esc(v) { return escapeHtml(v == null ? '' : String(v)); }
+  // 属性上下文转义：escapeHtml 走 textContent，不转义引号；title="..." 里必须补上
+  function escAttr(v) { return esc(v).replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
+  function num(v) { const n = Number(v); return isFinite(n) ? n : 0; }
+  function pct(v) { return (Math.round(num(v) * 1000) / 10) + '%'; }
+  function parseTs(ts) { const t = Date.parse(ts); return isFinite(t) ? t : 0; }
+
+  function pvTime(ts) {
+    const d = new Date(ts);
+    if (isNaN(d.getTime())) return '--:--:--';
+    const pad = (n) => String(n).padStart(2, '0');
+    return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+  }
+
+  function pvEmpty(text) {
+    return '<div class="preview-empty">' + esc(text) + '</div>';
+  }
+
+  function pvSetNote(id, text, isError) {
+    const el = $(id);
+    if (!el) return;
+    el.textContent = text || '';
+    el.classList.toggle('error', !!isError);
+  }
+
+  function pvMetaRows(rows) {
+    return rows.map(function (row, i) {
+      const wide = i === rows.length - 1 ? ' wide' : '';
+      return '<div class="preview-meta-row' + wide + '">' +
+        '<span class="preview-meta-key">' + esc(row[0]) + '</span>' +
+        '<span class="preview-meta-val">' + esc(row[1]) + '</span>' +
+      '</div>';
+    }).join('');
+  }
+
+  // 预览接口统一返回 {ok: false, error}（HTTP 200），这里转成异常，交给各卡片行车内错误。
+  async function pvGet(path) {
+    const data = await apiGet(path);
+    if (data && data.ok === false) {
+      throw new Error(data.error || '接口返回失败');
+    }
+    return data || {};
+  }
+
+  // ---------- 状态 ----------
+  async function pvLoadStatus() {
+    try {
+      const st = await pvGet('/pc-sensor/preview/status');
+      statusCache = st;
+      pvSetNote('pv_status_err', '');
+      pvRenderStatus(st);
+    } catch (e) {
+      pvSetNote('pv_status_err', '状态加载失败：' + e.message, true);
+    }
+  }
+
+  function pvRenderStatus(st) {
+    st = st || {};
+    const sources = st.sources || {};
+    const counters = st.counters || {};
+
+    if (!formDirty) {
+      $('pv_enabled').checked = st.enabled === true;
+      const interval = parseInt(st.interval_seconds, 10);
+      $('pv_interval').value = isFinite(interval) ? interval : 20;
+      SOURCE_KEYS.forEach(function (key) {
+        const cb = $('pv_src_' + key);
+        if (cb) cb.checked = !!(sources[key] && sources[key].enabled);
+      });
+    }
+
+    $('pv_count_frames').textContent = String(num(counters.frames));
+    $('pv_count_apps').textContent = String(num(counters.app_events));
+    $('pv_count_clipboard').textContent = String(num(counters.clipboard_items));
+
+    const ocrSrc = sources.ocr || {};
+    if (ocrSrc.available) {
+      $('pv_ocr_engine').textContent = ocrSrc.engine || '已接入';
+      $('pv_ocr_note').textContent = ocrSrc.detail || ('已识别 ' + num(counters.ocr_texts) + ' 条文本');
+    } else {
+      $('pv_ocr_engine').textContent = '未接入';
+      $('pv_ocr_note').textContent = ocrSrc.detail || '未检测到本地 OCR 引擎';
+    }
+
+    $('pv_sources').innerHTML = SOURCE_KEYS.map(function (key) {
+      const src = sources[key] || {};
+      let state = '不可用';
+      let dot = 'off';
+      if (src.available) {
+        state = src.enabled ? '已启用' : '未启用';
+        dot = src.enabled ? 'on' : 'pending';
+      }
+      let extra = '';
+      if (src.engine) extra += ' · ' + src.engine;
+      if (src.detail) extra += ' · ' + src.detail;
+      return '<div class="preview-source-row">' +
+        '<span class="preview-source-name"><span class="status-dot ' + dot + '"></span>' + SOURCE_NAMES[key] + '</span>' +
+        '<span class="preview-source-detail">' + esc(state + extra) + '</span>' +
+      '</div>';
+    }).join('');
+  }
+
+  // ---------- 帧 + OCR ----------
+  async function pvLoadFrames() {
+    try {
+      const data = await pvGet('/pc-sensor/preview/frames?limit=12');
+      pvSetNote('pv_frame_err', '');
+      pvSetNote('pv_ocr_err', '');
+      const frames = (Array.isArray(data.frames) ? data.frames.slice() : [])
+        .sort(function (a, b) { return parseTs(b.ts) - parseTs(a.ts); });
+
+      if (!frames.length) {
+        pvShowFrameEmpty('等待采集…');
+        $('pv_frame_meta').innerHTML = '';
+        pvRenderOcr([]);
+        return;
+      }
+
+      const latest = frames[0];
+      pvShowFrame(latest);
+      const ocr = latest.ocr || null;
+      $('pv_frame_meta').innerHTML = pvMetaRows([
+        ['时间', pvTime(latest.ts)],
+        ['前台应用', (latest.process || '未知') + (latest.title ? ' · ' + latest.title : '')],
+        ['画面变化率', latest.change_ratio == null ? '--' : pct(latest.change_ratio)],
+        ['尺寸', latest.width && latest.height ? latest.width + ' × ' + latest.height : '--'],
+        ['OCR', ocr
+          ? (num(ocr.chars) + ' 字符 · ' + (ocr.ms == null ? '--' : ocr.ms + ' ms') + (ocr.truncated ? ' · 已截断' : ''))
+          : '未识别'],
+      ]);
+      pvRenderOcr(frames);
+    } catch (e) {
+      pvSetNote('pv_frame_err', '最新帧加载失败：' + e.message, true);
+      pvSetNote('pv_ocr_err', 'OCR 文本加载失败：' + e.message, true);
+    }
+  }
+
+  function pvShowFrame(frame) {
+    const src = frame && frame.thumb ? String(frame.thumb) : '';
+    if (!src) {
+      pvShowFrameEmpty('该帧没有缩略图');
+      return;
+    }
+    if (src === lastFrameSrc && $('pv_frame_img').getAttribute('src') === src) {
+      $('pv_frame_btn').hidden = false;
+      $('pv_frame_empty').hidden = true;
+      return;
+    }
+    // 先预加载新图，加载完成再替换 src，避免刷新时画面闪烁。
+    const pre = new Image();
+    pre.onload = function () {
+      $('pv_frame_img').src = src;
+      lastFrameSrc = src;
+      $('pv_frame_btn').hidden = false;
+      $('pv_frame_empty').hidden = true;
+    };
+    pre.onerror = function () {
+      pvSetNote('pv_frame_err', '帧缩略图解码失败', true);
+    };
+    pre.src = src;
+  }
+
+  function pvShowFrameEmpty(text) {
+    $('pv_frame_btn').hidden = true;
+    const empty = $('pv_frame_empty');
+    empty.hidden = false;
+    empty.textContent = text;
+  }
+
+  function pvOcrReason() {
+    const ocrSrc = statusCache && statusCache.sources ? statusCache.sources.ocr : null;
+    if (ocrSrc) {
+      if (ocrSrc.available === false) return 'OCR 未接入：' + (ocrSrc.detail || '未检测到本地 OCR 引擎');
+      if (ocrSrc.enabled === false) return 'OCR 采集未启用';
+    }
+    return '尚未采集到 OCR 文本';
+  }
+
+  function pvRenderOcr(frames) {
+    const list = $('pv_ocr_list');
+    const items = (frames || []).filter(function (f) {
+      return f && f.ocr && String(f.ocr.text || '').trim();
+    }).slice(0, 6);
+    if (!items.length) {
+      list.innerHTML = pvEmpty(pvOcrReason());
+      return;
+    }
+    list.innerHTML = '<div class="preview-list">' + items.map(function (frame) {
+      const ocr = frame.ocr || {};
+      const text = String(ocr.text || '');
+      const shown = text.length > 1200 ? text.slice(0, 1200) + '\n…（已截断，共 ' + text.length + ' 字符）' : text;
+      const meta = [num(ocr.chars != null ? ocr.chars : text.length) + ' 字符'];
+      if (ocr.ms != null) meta.push(ocr.ms + ' ms');
+      if (ocr.truncated) meta.push('已截断');
+      return '<details class="preview-item">' +
+        '<summary>' +
+          '<span class="preview-item-title">' + esc(pvTime(frame.ts)) + ' · ' + esc(ocr.engine || '未知引擎') + '</span>' +
+          '<span class="preview-item-meta">' + esc(meta.join(' · ')) + '</span>' +
+        '</summary>' +
+        '<div class="preview-item-body">' + esc(shown) + '</div>' +
+      '</details>';
+    }).join('') + '</div>';
+  }
+
+  // ---------- 应用时长 ----------
+  async function pvLoadApps() {
+    try {
+      const data = await pvGet('/pc-sensor/preview/apps?limit=50');
+      pvSetNote('pv_apps_err', '');
+      pvRenderApps(data);
+    } catch (e) {
+      pvSetNote('pv_apps_err', '应用数据加载失败：' + e.message, true);
+    }
+  }
+
+  function pvRenderApps(data) {
+    const el = $('pv_apps');
+    if (data.available === false) {
+      el.innerHTML = pvEmpty('应用时长不可用：当前平台未接入前台窗口追踪');
+      return;
+    }
+    const today = (Array.isArray(data.today) ? data.today.slice() : [])
+      .filter(function (row) { return row && row.process; })
+      .sort(function (a, b) { return num(b.seconds) - num(a.seconds); });
+    const events = (Array.isArray(data.events) ? data.events.slice() : [])
+      .sort(function (a, b) { return parseTs(b.ts) - parseTs(a.ts); })
+      .slice(0, 6);
+    const total = num(data.total_seconds) ||
+      today.reduce(function (sum, row) { return sum + num(row.seconds); }, 0);
+
+    let html = '';
+    if (!today.length) {
+      html += pvEmpty('今日暂无应用时长记录');
+    } else {
+      html += today.slice(0, 8).map(function (row) {
+        const share = row.share != null ? num(row.share) : (total > 0 ? num(row.seconds) / total : 0);
+        const width = Math.max(1, Math.min(100, Math.round(share * 100)));
+        return '<div class="preview-app-row">' +
+          '<div class="preview-app-head">' +
+            '<span class="preview-app-name" title="' + escAttr(row.process) + '">' + esc(row.process) + '</span>' +
+            '<span class="preview-app-pct">' + esc(formatDuration(row.seconds)) + ' · ' + pct(share) + '</span>' +
+          '</div>' +
+          '<div class="preview-bar"><i style="width:' + width + '%"></i></div>' +
+        '</div>';
+      }).join('');
+      if (today.length > 8) {
+        html += '<div class="preview-hint" style="padding-top:8px;">另有 ' + (today.length - 8) + ' 个进程未显示</div>';
+      }
+    }
+
+    html += '<div class="preview-subhead">最近切换</div>';
+    if (!events.length) {
+      html += '<div class="preview-hint">暂无切换记录</div>';
+    } else {
+      html += events.map(function (ev) {
+        const label = (ev.process || '未知进程') + (ev.title ? ' · ' + ev.title : '');
+        return '<div class="preview-event-row">' +
+          '<span class="preview-event-main" title="' + escAttr(label) + '">' + esc(label) + '</span>' +
+          '<span class="preview-event-side">' + esc(pvTime(ev.ts)) + ' · ' + esc(formatDuration(ev.seconds)) + '</span>' +
+        '</div>';
+      }).join('');
+    }
+    el.innerHTML = html;
+  }
+
+  // ---------- 剪贴板 ----------
+  async function pvLoadClipboard() {
+    try {
+      const data = await pvGet('/pc-sensor/preview/clipboard?limit=20');
+      pvSetNote('pv_clip_err', '');
+      pvRenderClipboard(data);
+    } catch (e) {
+      pvSetNote('pv_clip_err', '剪贴板加载失败：' + e.message, true);
+    }
+  }
+
+  function pvRenderClipboard(data) {
+    const el = $('pv_clipboard');
+    if (data.available === false) {
+      el.innerHTML = pvEmpty('剪贴板不可用：当前平台未接入读取');
+      return;
+    }
+    if (data.enabled === false) {
+      el.innerHTML = pvEmpty('已关闭（仅本机）');
+      return;
+    }
+    const items = (Array.isArray(data.items) ? data.items.slice() : [])
+      .sort(function (a, b) { return parseTs(b.ts) - parseTs(a.ts); })
+      .slice(0, 10);
+    if (!items.length) {
+      el.innerHTML = pvEmpty('暂无剪贴板记录');
+      return;
+    }
+    el.innerHTML = items.map(function (item) {
+      const text = String(item.text || '');
+      const shown = text.length > 200 ? text.slice(0, 200) + '…' : text;
+      const chars = item.chars != null ? item.chars : text.length;
+      return '<div class="preview-clip-item">' +
+        '<div class="preview-clip-meta">' +
+          '<span>' + esc(pvTime(item.ts)) + '</span>' +
+          '<span>' + esc(chars) + ' 字符' + (item.truncated ? ' · 已截断' : '') + '</span>' +
+        '</div>' +
+        '<div class="preview-clip-text">' + esc(shown) + '</div>' +
+      '</div>';
+    }).join('');
+  }
+
+  // ---------- 活跃度 ----------
+  async function pvLoadActivity() {
+    try {
+      const data = await pvGet('/pc-sensor/preview/activity?minutes=30');
+      pvSetNote('pv_activity_err', '');
+      pvRenderActivity(data);
+    } catch (e) {
+      pvSetNote('pv_activity_err', '活跃度加载失败：' + e.message, true);
+    }
+  }
+
+  function pvRenderActivity(data) {
+    const el = $('pv_activity');
+    if (data.available === false) {
+      el.innerHTML = pvEmpty('活跃度不可用：当前平台未接入空闲检测');
+      return;
+    }
+    const minutes = Array.isArray(data.minutes) ? data.minutes.slice(-30) : [];
+    const idleText = data.idle_seconds == null
+      ? '当前空闲 --'
+      : '当前空闲 ' + num(data.idle_seconds) + ' 秒';
+
+    if (!minutes.length) {
+      el.innerHTML = '<div class="preview-empty">最近 30 分钟没有活跃记录</div>' +
+        '<div class="preview-activity-summary">' + idleText + '</div>';
+      return;
+    }
+
+    let total = 0;
+    let peak = 0;
+    const bars = minutes.map(function (entry) {
+      const sec = Math.min(60, Math.max(0, num(entry.active_seconds)));
+      total += sec;
+      peak = Math.max(peak, sec);
+      const height = Math.max(2, Math.round(sec / 60 * 100));
+      return '<div class="preview-activity-bar' + (sec > 0 ? ' active' : '') +
+        '" style="height:' + height + '%" title="' + escAttr(entry.minute) + ' · ' + sec + ' 秒"></div>';
+    }).join('');
+    const first = minutes[0].minute || '';
+    const last = minutes[minutes.length - 1].minute || '';
+
+    el.innerHTML =
+      '<div class="preview-activity-chart">' + bars + '</div>' +
+      '<div class="preview-activity-axis"><span>' + esc(first) + '</span><span>' + esc(last) + '</span></div>' +
+      '<div class="preview-activity-summary">' + idleText + ' · 最近 ' + minutes.length + ' 分钟活跃合计 ' +
+        total + ' 秒 · 峰值 ' + peak + ' 秒/分</div>';
+  }
+
+  // ---------- 配置保存 ----------
+  function pvReadConfig() {
+    const sources = {};
+    SOURCE_KEYS.forEach(function (key) {
+      const cb = $('pv_src_' + key);
+      sources[key] = !!(cb && cb.checked);
+    });
+    let interval = parseInt($('pv_interval').value, 10);
+    if (!isFinite(interval)) interval = 20;
+    interval = Math.min(600, Math.max(5, interval));
+    $('pv_interval').value = interval;
+    return {
+      enabled: $('pv_enabled').checked,
+      interval_seconds: interval,
+      sources: sources,
+    };
+  }
+
+  async function pvSaveConfig() {
+    const btn = $('pv_save');
+    btn.disabled = true;
+    pvSetNote('pv_save_note', '正在保存…');
+    try {
+      const result = await apiPost('/pc-sensor/preview/config', pvReadConfig());
+      if (!result || result.success !== true) {
+        throw new Error((result && result.error) || '服务端未确认保存');
+      }
+      formDirty = false;
+      if (result.status) {
+        statusCache = result.status;
+        pvRenderStatus(result.status);
+        pvSetNote('pv_status_err', '');
+      }
+      pvSetNote('pv_save_note', '已保存，采集参数即时生效');
+      pvLoadAll();
+    } catch (e) {
+      pvSetNote('pv_save_note', '保存失败：' + e.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  // ---------- 导出 ----------
+  function pvTimestamp() {
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    return '' + d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) +
+      '-' + pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds());
+  }
+
+  function pvExportName() {
+    return 'kinship-preview-' + pvTimestamp() + '.json';
+  }
+
+  async function pvFetchExportText() {
+    const resp = await fetch('/pc-sensor/preview/export', { headers: authHeaders() });
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    const text = await resp.text();
+    if (!text) throw new Error('导出内容为空');
+    return text;
+  }
+
+  function pvShowExportPanel(text, name) {
+    $('pv_export_name').textContent = name;
+    $('pv_export_text').value = text;
+    $('pv_export_panel').hidden = false;
+  }
+
+  async function pvDownloadExport() {
+    const btn = $('pv_export');
+    btn.disabled = true;
+    pvSetNote('pv_export_note', '正在导出…');
+    try {
+      const text = await pvFetchExportText();
+      const name = pvExportName();
+      let downloaded = false;
+      try {
+        // 优先 fetch -> Blob -> a[download]。CSP 的 default-src 'self' 不限制锚点下载，
+        // 若运行环境拦截下载（无 Blob/URL 或 download 属性），回退到页面内文本视图。
+        if (typeof URL.createObjectURL === 'function' && 'download' in document.createElement('a')) {
+          const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = name;
+          link.rel = 'noopener';
+          link.style.display = 'none';
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+          setTimeout(function () { URL.revokeObjectURL(url); }, 30000);
+          downloaded = true;
+        }
+      } catch (err) {
+        downloaded = false;
+      }
+      if (downloaded) {
+        pvSetNote('pv_export_note', '已生成 ' + name + '，保存位置由浏览器/系统的下载设置决定');
+      } else {
+        pvShowExportPanel(text, name);
+        pvSetNote('pv_export_note', '当前环境不支持自动下载，已改为页面内查看（可复制）', true);
+      }
+    } catch (e) {
+      pvSetNote('pv_export_note', '导出失败：' + e.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function pvShowExportFromServer() {
+    try {
+      pvSetNote('pv_export_note', '正在读取导出内容…');
+      const text = await pvFetchExportText();
+      pvShowExportPanel(text, pvExportName());
+      pvSetNote('pv_export_note', '已读取到导出内容，可复制保存');
+    } catch (e) {
+      pvSetNote('pv_export_note', '读取导出内容失败：' + e.message, true);
+    }
+  }
+
+  async function pvCopyExport() {
+    const ta = $('pv_export_text');
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(ta.value);
+      } else {
+        ta.select();
+        document.execCommand('copy');
+      }
+      pvSetNote('pv_export_note', '已复制到剪贴板');
+    } catch (e) {
+      ta.select();
+      pvSetNote('pv_export_note', '复制失败，请手动选中文本复制', true);
+    }
+  }
+
+  // ---------- 灯箱（同页放大，不开新窗口） ----------
+  function pvOpenLightbox() {
+    const img = $('pv_frame_img');
+    if (!img || !img.getAttribute('src')) return;
+    $('pv_lightbox_img').src = img.getAttribute('src');
+    $('pv_lightbox').hidden = false;
+    $('pv_lightbox_close').focus();
+  }
+
+  function pvCloseLightbox() {
+    const box = $('pv_lightbox');
+    if (box && !box.hidden) {
+      box.hidden = true;
+      $('pv_lightbox_img').removeAttribute('src');
+    }
+  }
+
+  // ---------- 定时刷新 ----------
+  function pvLoadAll() {
+    pvLoadStatus().then(function () {
+      pvLoadFrames();
+      pvLoadApps();
+      pvLoadClipboard();
+      pvLoadActivity();
+    });
+  }
+
+  function pvStart() {
+    pvStop();
+    pvLoadAll();
+    timer = setInterval(pvLoadAll, REFRESH_MS);
+  }
+
+  function pvStop() {
+    if (timer) {
+      clearInterval(timer);
+      timer = null;
+    }
+    pvCloseLightbox();
+  }
+
+  // ---------- 事件绑定 ----------
+  $('pv_save').addEventListener('click', pvSaveConfig);
+  $('pv_export').addEventListener('click', pvDownloadExport);
+  $('pv_export_copy').addEventListener('click', pvCopyExport);
+  $('pv_export_close').addEventListener('click', function () {
+    $('pv_export_panel').hidden = true;
+  });
+  $('pv_export_text_link').addEventListener('click', pvShowExportFromServer);
+  $('pv_export_text_link').addEventListener('keydown', function (ev) {
+    if (ev.key === 'Enter' || ev.key === ' ') {
+      ev.preventDefault();
+      pvShowExportFromServer();
+    }
+  });
+
+  $('pv_frame_btn').addEventListener('click', pvOpenLightbox);
+  $('pv_lightbox').addEventListener('click', function (ev) {
+    if (ev.target === this || ev.target.id === 'pv_lightbox_close') pvCloseLightbox();
+  });
+  document.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Escape') pvCloseLightbox();
+  });
+
+  const formIds = ['pv_enabled', 'pv_interval'].concat(SOURCE_KEYS.map(function (key) {
+    return 'pv_src_' + key;
+  }));
+  formIds.forEach(function (id) {
+    const el = $(id);
+    if (!el) return;
+    el.addEventListener('input', function () {
+      formDirty = true;
+      pvSetNote('pv_save_note', '有未保存的修改');
+    });
+    el.addEventListener('change', function () {
+      formDirty = true;
+      pvSetNote('pv_save_note', '有未保存的修改');
+    });
+  });
+
+  // 切到「数据预览」立即刷新并起定时器；离开即停止。页面初次加载不主动拉预览接口。
+  document.querySelectorAll('.tab').forEach(function (tab) {
+    tab.addEventListener('click', function () {
+      if (tab === tabBtn) {
+        pvStart();
+      } else {
+        pvStop();
+      }
+    });
+  });
+})();
 
 // ============ 初始化 ============
 loadConfig();
