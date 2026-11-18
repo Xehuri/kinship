@@ -15,7 +15,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.xehuri.kinship.network.AppHttpClient
 import com.xehuri.kinship.config.ServerConfig
-import com.xehuri.kinship.transport.hydrateServerBaseUrl
+import com.xehuri.kinship.transport.initServerBaseUrl
 import com.xehuri.kinship.service.DataCollectorService
 import com.xehuri.kinship.ui.settings.SettingsLaunchReason
 
@@ -61,9 +61,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         Timber.plant(AxeuhTimberTree())
-        ServerConfig.init(this)
-        // 冷启动时先用 network_config_v1 的网络层对齐地址，避免有 token 的 WebView 落到默认 localhost。
-        hydrateServerBaseUrl(this)
+        // 初始化配置后立即按 network_config_v1 的网络层对齐地址，避免有 token 的 WebView 落到
+        // 默认 localhost（initServerBaseUrl = ServerConfig.init + hydrate，两处不再重复写）。
+        initServerBaseUrl(this)
 
         // 认证失效处理：运行时（后台采集/上传等）收到 401 不再跳转，避免打断用户操作。
         // 失效时由 AppHttpClient 静默清除 token，下次打开 App 由本页路由到设置页登录。

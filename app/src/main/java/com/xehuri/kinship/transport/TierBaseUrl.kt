@@ -49,3 +49,14 @@ fun hydrateServerBaseUrl(context: Context) {
     if (store.readOnly) return
     preferredLoginBaseUrl(config)?.let { ServerConfig.update(it) }
 }
+
+/**
+ * 初始化 ServerConfig 后立即按 network_config_v1 对齐 BASE_URL。
+ * 所有后台/冷启动入口必须走这里，避免 ServerConfig.init() 把 BASE_URL
+ * 重置成默认 localhost。
+ */
+fun initServerBaseUrl(context: Context) {
+    val appContext = context.applicationContext
+    ServerConfig.init(appContext)
+    hydrateServerBaseUrl(appContext)
+}

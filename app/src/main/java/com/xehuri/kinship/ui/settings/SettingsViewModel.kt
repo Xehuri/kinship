@@ -28,7 +28,7 @@ import com.xehuri.kinship.service.state.SensorStateHolder
 import com.xehuri.kinship.config.ServerConfig
 import com.xehuri.kinship.transport.TierConfig
 import com.xehuri.kinship.transport.TierStore
-import com.xehuri.kinship.transport.hydrateServerBaseUrl
+import com.xehuri.kinship.transport.initServerBaseUrl
 import com.xehuri.kinship.util.HintTonePlayer
 import com.xehuri.kinship.wakeword.LocalKwsEngine
 import com.xehuri.kinship.widget.AiNotifyWidget
@@ -1481,10 +1481,9 @@ class SettingsViewModel(
      * 从 SharedPreferences 加载所有初始状态
      */
     private fun loadInitialState() {
-        ServerConfig.init(appContext)
-        // 登录地址真源：network_config_v1 中启用的网络层（TierRuntime 异步 bootstrap 之前先对齐，
-        // 否则本 ViewModel 创建后 ServerConfig.update(url) 不会再刷新 _serverUrl）。
-        hydrateServerBaseUrl(appContext)
+        // 初始化配置后立即按 network_config_v1 对齐登录地址（TierRuntime 异步 bootstrap 之前），
+        // 否则本 ViewModel 创建后 ServerConfig.update(url) 不会再刷新 _serverUrl。
+        initServerBaseUrl(appContext)
         val axeuhPrefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val sensorPrefs = appContext.getSharedPreferences(PREFS_SENSORS, Context.MODE_PRIVATE)
         val dataPrefs = appContext.getSharedPreferences(PREFS_DATA_COLLECTOR, Context.MODE_PRIVATE)

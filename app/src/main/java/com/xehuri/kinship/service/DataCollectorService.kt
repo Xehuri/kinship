@@ -35,6 +35,7 @@ import com.xehuri.kinship.transport.TierRuntime
 import com.xehuri.kinship.transport.TierRuntimeHolder
 import com.xehuri.kinship.transport.TierSelector
 import com.xehuri.kinship.transport.TierStore
+import com.xehuri.kinship.transport.initServerBaseUrl
 import com.xehuri.kinship.widget.AiNotifyWidget
 import com.xehuri.kinship.widget.HealthSummaryWidget
 import com.xehuri.kinship.widget.HeartRateMiniWidget
@@ -537,7 +538,8 @@ class DataCollectorService : Service() {
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Axeuh:AudioWakeLock")
         acquireWakeLock()
         startWakeLockRenewal()
-        com.xehuri.kinship.config.ServerConfig.init(this)
+        // 先初始化配置并按 network_config_v1 对齐地址，避免后台服务把 BASE_URL 重置成 localhost
+        initServerBaseUrl(this)
         sh = SensorStateHolder.shared; hc = AppHttpClient(this); cm = CollectorManager(this, sh, hc)
         // 启动时恢复上次进程被杀遗留的音频 checkpoint 分片，并触发一次补传
         cm.recoverAudioCheckpoints()

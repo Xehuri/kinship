@@ -5,6 +5,7 @@ import androidx.glance.appwidget.updateAll
 import com.xehuri.kinship.config.ServerConfig
 import com.xehuri.kinship.network.AppHttpClient
 import com.xehuri.kinship.service.DataCollectorService
+import com.xehuri.kinship.transport.initServerBaseUrl
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -51,8 +52,8 @@ object NotificationHistoryBackfill {
         lastPullAtMs = now
         runCatching {
             withContext(Dispatchers.IO) {
-                // Worker/服务冷拉起语义一致：BASE_URL 先幂等 init 从 prefs 现读
-                ServerConfig.init(context)
+                // Worker/服务冷拉起语义一致：先 init 再按 network_config_v1 对齐 BASE_URL
+                initServerBaseUrl(context)
                 val url = "${ServerConfig.BASE_URL}/api/notification/history?limit=$BACKFILL_LIMIT"
                 val body = AppHttpClient(context).get(url)
                 val arr = JSONObject(body).optJSONArray("notifications") ?: return@withContext

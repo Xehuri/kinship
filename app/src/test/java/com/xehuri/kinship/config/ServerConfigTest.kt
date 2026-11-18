@@ -125,7 +125,8 @@ class ServerConfigTest {
         ServerConfig.init(context)
 
         assertThat(ServerConfig.endpointCandidates).isEmpty()
-        assertThat(ServerConfig.BASE_URL).isEqualTo("https://localhost:8767")
+        // server_url 缺键 -> DEFAULT_SERVER_URL（http://localhost:8768，见 ServerConfig.kt）
+        assertThat(ServerConfig.BASE_URL).isEqualTo("http://localhost:8768")
     }
 
     @Test

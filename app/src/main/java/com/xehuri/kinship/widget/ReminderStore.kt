@@ -3,6 +3,7 @@ package com.xehuri.kinship.widget
 import android.content.Context
 import com.xehuri.kinship.config.ServerConfig
 import com.xehuri.kinship.network.AppHttpClient
+import com.xehuri.kinship.transport.initServerBaseUrl
 import org.json.JSONObject
 import timber.log.Timber
 import java.text.SimpleDateFormat
@@ -45,8 +46,8 @@ object ReminderStore {
      */
     suspend fun syncFromServer(context: Context): Boolean {
         return runCatching {
-            // 冷拉起语义与通知回填一致：BASE_URL 先幂等 init 从 prefs 现读
-            ServerConfig.init(context)
+            // 冷拉起语义与通知回填一致：先 init 再按 network_config_v1 对齐 BASE_URL
+            initServerBaseUrl(context)
             val url = "${ServerConfig.BASE_URL}/api/reminders"
             val body = AppHttpClient(context).get(url)
             val envelope = JSONObject(body)

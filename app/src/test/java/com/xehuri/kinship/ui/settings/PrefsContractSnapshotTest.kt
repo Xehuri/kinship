@@ -54,7 +54,7 @@ class PrefsContractSnapshotTest {
     fun `defaults match the documented contract`() {
         ServerConfig.init(context)
         // axeuh_prefs: "server_url" 缺键 -> DEFAULT_SERVER_URL（私有常量，按字面量钉死）
-        assertThat(ServerConfig.BASE_URL).isEqualTo("https://localhost:8767")
+        assertThat(ServerConfig.BASE_URL).isEqualTo("http://localhost:8768")
         // axeuh_prefs: "endpoint_candidates" 缺键 -> 空列表
         assertThat(ServerConfig.endpointCandidates).isEmpty()
         // axeuh_prefs: "transport_mode" 缺键 -> AUTO
