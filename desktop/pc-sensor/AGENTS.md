@@ -70,3 +70,6 @@ python pc_sensor_app.py --silent --no-tray --data-dir <dir> --parent-pid <pid>
 - `POST /shutdown`（Bearer）返回 `{"success": true}` 后进程自行退出；SIGINT/SIGTERM 同效。
 - 端口绑定失败时启动阶段直接非零退出，不留空转进程。
 - 本地静态资源：`static/vendor/chart.umd.min.js`（Chart.js），配置页不引用外网 CDN。
+- 本地数据预览（`pc_sensor/preview/`）必须保持零上传：不得 import 或引用 `uploader` / `transport` / `manager`，不得把截图、OCR 文本、剪贴板内容写入磁盘（只有 `preview_config.json` 配置可落盘），不得发起任何对外网络请求。`tests/test_pc_preview_zero_upload.py` 守这条线。
+- 预览页里的动态内容（窗口标题、OCR 文本、剪贴板文本、异常信息）来自外部输入，进 DOM 前必须转义；属性上下文（`title="..."`）必须再做引号转义，不得直接拼 `innerHTML`。
+- 预览新增依赖要同时更新 `requirements.txt`、`scripts/pc-sensor-requirements.txt`（staging 只认 `name==version`）与 `scripts/verify-pc-sensor-runtime.mjs` 的体积上限；staged 运行时会随安装包分发，体积变化必须显式说明。

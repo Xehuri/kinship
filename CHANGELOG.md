@@ -6,6 +6,15 @@ Kinship / 知己文字品牌批（2026-10-24）：产品名、作者名与公开
 
 ### 新增
 
+- **PC 端本地数据预览（2026-11-18）**：参照 screenpipe 的采集思路，给 PC 采集端新增一小组“只在本机可见”的数据源，用于评估哪些数据值得送进 AI 处理；**这些数据不进入上报链路**，只在配置页预览。
+  - 采集端新包 `desktop/pc-sensor/pc_sensor/preview/`：截屏（mss → Pillow 回退）+ 64×36 灰度变化检测、OCR 引擎链 Windows.Media.Ocr(`winsdk`) → `tesseract` 命令 → 未接入、剪贴板（Windows ctypes / Linux xclip 回退，sha1 去重）、输入活跃度（`GetLastInputInfo` 分钟桶）、前台应用时间线（切换与驻留时长）、内存环形缓冲与线程安全快照；配置独立存 `preview_config.json`。
+  - 接口：新增 8 个需 Bearer 的 `/pc-sensor/preview/{status,config,frames,frame/{id},apps,clipboard,activity,export}`，沿用既有认证中间件，未认证一律 401；除认证外内部错误统一 HTTP 200 + `ok=false`。
+  - 页面：`static/pc_config.html` 新增第 6 个 tab「数据预览」——隐私横幅（仅本机、不上传）、总开关/间隔/5 个源开关、采集状态、最新帧缩略图 + 同页灯箱、OCR 文本、应用时长占比与最近切换、剪贴板、活跃度柱状条、手动导出 JSON；切到该 tab 才拉数据并每 4 秒刷新，离开即停。
+  - 零上传与隐私：预览数据只存进程内存（仅配置落盘），预览包不引用 uploader/transport/manager、不发起对外请求；剪贴板默认关闭（隐私敏感），单条 2000 字符、帧全图和导出不含全图；窗口标题/OCR/剪贴板等外部内容进 DOM 前转义，属性上下文额外转义引号。
+  - 降级如实：非 Windows 或无图形会话时逐源显示不可用与原因；OCR 引擎与截屏后端在「采集状态」展示；连续读不到前台窗口时提示缺少窗口管理器（`_NET_ACTIVE_WINDOW`），不再显示成“暂无切换”。
+  - 打包：新增 wheel `mss==10.2.0` 与 `winsdk==1.0.0b10`（Windows 系统 OCR，运行时常驻 +42 MB）；`scripts/verify-pc-sensor-runtime.mjs` 体积上限 80 → 110 MiB。实测 `npm run stage:pc-sensor` 产出 19 个 wheel / 85.5 MiB 并 `RUNTIME_OK`、`NO_SECRETS_OK`。
+  - 验证：pc-sensor `pytest` 224 passed / 7 skipped（既有 121 不变，新增 103）；真实面用 Xvfb 跑起采集端 + 真 tesseract + 真剪贴板，Playwright 对真实页面 35 项断言全通过（真实帧缩略图 naturalWidth=800、真实 OCR 文本、真实剪贴板、导出 JSON、既有 5 个 tab 回归、无 CSP 违规），另做注入恶意窗口标题/OCR 文本的 XSS 回归；零上传边界用假后端抓包验证：预览同时采到帧/OCR/剪贴板时，上传链路只出现既有 `pc_window` 事件，请求体无任何预览字段。提交：`c2f3bf9`（后端 + 打包）、`86f99da`（预览页），文档随本提交。
+
 - **ai-template 全量对齐生产（2026-11-17）**：公开模板从旧 A 方案与旧提示词更新到生产当前结构。记忆改为 Phase A（`PROTOCOL.md` 唯一规则源、`ledger/` + `notes/` + 6 个投影、`legacy/FROZEN.md`、`memory_finalize.py` 收尾门）；`agents/main.md` 改为合并版主提示词并删除根 `AGENTS.md` / `AGENTS-operations.md`，12 个角色提示词按生产更新并占位化；新增 `skills/` 三包（`comfyui-draw`、`qq-cli`、`playwright`，`loom-handover` 因依赖私有 CLI 不发布）；同步生产较新的 analysis 脚本（`fact_extractor`、`query*`、`memory_finalize`、`health_source`、`build_reports` 等）与测试；README、初始化指南、data 骨架同步。验证：模板 analysis 224 个测试通过，`py_compile`、YAML/JSON、相对链接检查通过，全模板隐私扫描零命中。提交：`17660e7`、`d5837d0`、`3632120`、`9089aed`。
 - **dsh 排异 host 记忆插件 + 面板分页（2026-11-17）**：Kinship 会话此前会吃到 host 级 `dsh-auto-memory` 的记忆索引段（`memory:index`，实测约 3-4 KiB/请求）和 7 个 `memory_*` 工具，与 `ai/memory/` 自己的记忆体系并行；新增 preset 级排异插件把它减掉，并把面板拆成分页。
   - 机制：`kinship-isolation` 在 kinship preset 作用域注册同名空段遮蔽 host 提示词段（默认 `memory:index`），并调用 `ctx.tools.restrict({deny})` 隐藏名字匹配前缀的 host 工具（默认 `memory_`）；`tools.restrict()` 会拒绝尚未注册的名字，所以工具限制在 `tools/change` 上增量同步，不依赖 profile bundle 加载顺序。限制沿作用域链下传到子智能体，兄弟 preset 与主机会话不受影响。

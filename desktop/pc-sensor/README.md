@@ -9,6 +9,7 @@
 - 前台窗口追踪（进程名 + 窗口标题）
 - 无人检测（空闲超过阈值判定为无人）
 - 屏幕锁屏 / 解锁检测
+- 本地数据预览（零上传）：屏幕帧 + OCR 文本、剪贴板、输入活跃度、前台应用时间线，只在内存预览，不进入上报链路
 - 本地配置网页（`http://localhost:<port>/pc-config`）
 - 系统托盘右键菜单
 - 开机自启动（静默）
@@ -104,6 +105,47 @@ build.bat
 >
 > 旧版配置里若残留明文 `password` 字段，程序会在首次加载时自动迁移并从磁盘擦除。
 
+## 本地数据预览（零上传）
+
+采集端额外内置一组**只在 PC 端本地可见**的数据源，用于评估哪些数据值得送入 AI 处理。
+这些数据**不进上报链路、不写磁盘、不访问网络**：仅保存在进程内存，只有你在页面上手动点击「导出 JSON」时才会生成本机文件。
+
+入口：打开配置网页（`http://localhost:<port>/pc-config`）→「数据预览」tab；
+桌面端从设置页「PC 采集端 → 打开采集端面板」进入同一页面。
+
+| 数据源 | 实现方式 | 说明 |
+|--------|----------|------|
+| 屏幕帧 | mss（缺失时回退 Pillow ImageGrab） | 按 `interval_seconds` 抓屏（默认 20 秒）；先做 64×36 灰度变化检测，未达 `min_change_ratio` 的帧只计数不保存 |
+| OCR 文本 | Windows.Media.Ocr（`winsdk`）→ `tesseract` 命令 → 未接入 | 对变化后的整屏做本地识别，单帧文本上限 4000 字符；可用引擎在「采集状态」如实展示 |
+| 前台应用时间线 | 前台窗口轮询（Windows 与上报共用同一采集实现） | 记录应用切换与驻留时长，页面显示本次运行以来的今日累计与最近切换 |
+| 剪贴板文本 | Windows 原生剪贴板 API；Linux 回退 `xclip` / `wl-paste` / `xsel` | 默认关闭；开启后按文本 sha1 去重，单条上限 2000 字符 |
+| 输入活跃度 | Windows `GetLastInputInfo` | 每 2 秒采样，按分钟统计活跃秒数；非 Windows 平台如实标记不可用 |
+
+- 数据只存内存：帧（缩略图 + 全图）保留最近 `max_frames` 帧，剪贴板保留最近 `max_clipboard` 条；进程退出即全部消失。
+- 页面可随时关闭总开关或单个数据源，关闭后立即停止对应采集；关闭状态持久化到 `preview_config.json`。
+- 「导出 JSON」是唯一的落盘方式，由你手动触发，文件只写到本机，不经过任何网络。
+- 帧全图只能经本机 `GET /pc-sensor/preview/frame/{id}` 取；导出内容只含缩略图与 OCR 文本。
+
+### 预览配置 `preview_config.json`
+
+首次使用预览时写入数据目录；缺失或损坏时回退默认值。
+
+| 字段 | 默认 | 说明 |
+|------|------|------|
+| enabled | `true` | 是否启用本地预览采集（与后台上报开关无关） |
+| interval_seconds | `20` | 屏幕帧 + OCR 采集间隔，5–600 秒 |
+| min_change_ratio | `0.02` | 画面变化阈值（0–1），低于阈值跳过该帧 |
+| max_frames | `20` | 内存中保留的帧数（1–60） |
+| max_clipboard | `30` | 内存中保留的剪贴板条数（1–100） |
+| sources | 见下 | 各数据源开关 |
+
+`sources` 默认：`screen` / `ocr` / `apps` / `activity` 为 `true`，`clipboard` 为 `false`（隐私敏感，默认关闭）。
+
+> **OCR 引擎说明**：Windows 10 1809 及以上自带 `Windows.Media.Ocr`，安装包已内置 `winsdk`，离线可用；
+> 若系统缺少对应语言包，会自动降级到 `tesseract` 命令（需自行安装并带 `chi_sim` 语言包），
+> 两者都没有时页面显示「OCR 未接入」并给出原因，其它预览功能不受影响。
+> 内置 `winsdk` 会让采集端运行时常驻体积增加约 42 MB。
+
 ## 托盘菜单
 
 右键托盘图标：
@@ -155,6 +197,14 @@ build.bat
 | `/pc-sensor/status` | GET | 是 | 运行状态，额外返回 `pid`、`data_dir`、`instance_id`、`version`、`current_endpoint`；`auth_error` 为最近一次认证失败原因 |
 | `/pc-sensor/charts` | GET | 是 | 图表数据 |
 | `/pc-sensor/logs` | GET | 是 | 读取运行日志尾部（查询参数 `lines` 默认 300，最大 5000） |
+| `/pc-sensor/preview/status` | GET | 是 | 本地预览状态：各数据源 `available`/`engine`/`detail`、内存计数、采集间隔与隐私说明 |
+| `/pc-sensor/preview/config` | POST | 是 | 更新预览配置（`enabled`、`interval_seconds`、`sources`），返回最新状态 |
+| `/pc-sensor/preview/frames` | GET | 是 | 最近帧（缩略图 data URL + OCR 文本），查询参数 `limit` 默认 12、最大 30 |
+| `/pc-sensor/preview/frame/{id}` | GET | 是 | 指定帧全图 `image/jpeg`；帧不存在或已淘汰返回 404 |
+| `/pc-sensor/preview/apps` | GET | 是 | 前台应用时间线、今日各进程时长与最近切换 |
+| `/pc-sensor/preview/clipboard` | GET | 是 | 最近剪贴板条目（数据源关闭时 `items` 为空） |
+| `/pc-sensor/preview/activity` | GET | 是 | 最近分钟桶活跃秒数与当前空闲秒数 |
+| `/pc-sensor/preview/export` | GET | 是 | 一次性导出预览快照 JSON（`Content-Disposition: attachment`），不含全图 |
 | `/restart` | POST | 是 | 重启采集器 |
 | `/shutdown` | POST | 是 | 优雅关闭整个进程（返回后主线程停止采集器和 HTTP 服务） |
 
@@ -174,6 +224,8 @@ build.bat
 - 认证代理：桌面壳以 Bearer `agent_token` 调用 `GET /pc-sensor/auth-token` 取后端 Token 快照，
   再经 `executeJavaScript` 注入 SPA 实现自动登录与续期。采集端只返回进程内存中的 Token，
   不记录 Token；桌面壳不保存后端密码，也不把 Token 放进 URL
+- 本地数据预览：桌面端「采集端面板」直接加载同一份 `/pc-config` 页面，无需桌面端额外集成；
+  预览采集随采集端进程启停，不依赖后端登录或上报状态
 
 ## 日志
 
@@ -190,3 +242,6 @@ build.bat
   不要使用 `localhost`/IP 直连，否则会校验失败。自签名后端可配置 `ssl_ca_file` 指向 CA 证书；
   仅在临时排障时才设置 `ssl_verify=false`
 - 建议在防火墙中限制 `server_port` 的访问来源
+- 本地数据预览与上报链路完全隔离：预览采集的数据不进入上传队列、不写文件、不发起网络请求；预览接口与其它接口一样需要 `agent_token`，未认证一律 401
+- 剪贴板可能包含密码等敏感内容，默认关闭；开启后只在内存保留最近若干条，进程退出即消失
+- 屏幕帧与 OCR 文本同样只存内存；不需要任何画面采集时，在「数据预览」tab 关闭总开关即可
