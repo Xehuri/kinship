@@ -69,7 +69,8 @@ npm run dist:win
 - 数据预览（零上传）：`src/main/lib/sensor-preview.ts` 只做字段映射，预览数据只经 IPC 交给设置视图；不得写入磁盘、不得进入上报队列、不得新增本机端口。渲染层必须用文本插值，禁止 `v-html`。
 - 预览 IPC 一律走 `register()`（sender-guard），不得裸 `ipcMain.handle`；新增/修改通道要同步 `src/shared/ipc.ts`、`src/preload/preload.ts`、`src/shared/validation.ts`（patch 白名单）与 `tests/main/scaffold.test.ts`。
 - 预览数据源与字段以 `pc-sensor/README.md` 的「本地数据预览」为准：引擎侧 `snake_case`、桌面侧 `camelCase`，映射器必须容忍缺字段（旧引擎/旧配置不能崩）。新增数据源键（如 `uia`）要同时改 service 白名单、`PreviewSourceKey` 类型、映射器与界面开关。
-- UIA 手动测试走 `axeuh:preview:uia-test`（RPC `preview.uia.test`）：读树可能要 1-8 秒，IPC 调用必须给它足够超时，不能按普通预览请求的短超时直接判失败；返回 `ok=false` 是「引擎可用但读不到树」，界面要显示中文原因而不是报 IPC 错误。
+- UIA 手动测试走 `axeuh:preview:uia-test`（RPC `preview.uia.test`，入参 `{ hwnd?, maxElements? }`）：引擎单次读树硬超时 1.5 秒（超时只丢这一次、worker 标 stale 下次重建），桌面 IPC 预算给到 20 秒，不能按普通预览请求的短超时直接判失败；返回 `ok=false` 是「引擎可用但读不到树」，界面要显示中文原因而不是报 IPC 错误。`hwnd=0` 表示读当前前台窗口——界面必须先给用户切窗口的时间（3 秒倒计时）或用 `preview.windows` 让用户选目标窗口，否则点按钮时前台就是 Kinship 自己。
+- 预览历史与实时：引擎用环形缓冲保存最近 `max_frames`（默认 20、上限 60）条完整帧；列表走 `preview.history`（轻量摘要，不含缩略图/全文）、详情走 `preview.frame`（按 id 取完整记录），**不要把含 base64 缩略图的 `preview.frames` 放进轮询**。新帧事件是 `{"event":"preview.frame","data":<摘要>}` → 主进程 `PREVIEW_EVENT` 通道（`axeuh:preview:event`，只 main→renderer），渲染层收到后插到列表头部；兜底轮询只拉摘要、间隔不少于 3 秒、分区不可见即停。`preview.capture`（trigger=`manual`）是「立即采集」入口，失败必须原样显示引擎的中文 `reason`。
 - OCR 引擎下拉的选项来自引擎 `preview.status` 的 `ocr.engines`（含每项可用性与原因），不要在前端硬编码引擎清单；保存只传 `ocrEngine`。
 
 ## 验证

@@ -10,6 +10,16 @@ Kinship / 知己文字品牌批（2026-10-24）：产品名、作者名与公开
 
 ### 新增
 
+- **桌面端「数据预览」UI 整治：采集历史 + 记录详情 + 实时推送 + UIA 定点读取（2026-11-18）**：针对「PC 采集端 · 连接状态一直占着画面」「好多重复的功能和选项」「看不到采集历史」「点读取 UIA 只能读到 Kinship 自己」这四条反馈，从信息架构到数据链路一起改。
+  - 设置页不再吸顶：`SensorHealthStrip` 删掉 `position: sticky`（原来 `top:16px`、`z-index:30`，在 655px 视口里常驻约 87px），压成单行（状态点 + 摘要 + 详情/收起）并移入「PC 采集端」分区；删除 371 行的大卡 `SensorStatusCard.vue`，把服务器连接、待上传队列、最后上报、进程号、登录失败原因并入健康条展开区。「测试登录 / 重启采集端 / 查看日志 / 打开日志目录 / 进入数据预览」由各两套合并为各一处；左栏状态按钮与健康条改用同一份状态来源与措辞；采集端总开关文案改为「上报到服务器」，与预览的「本机预览采集」区分。数据预览分区与顶栏宽度放宽到 1180px。
+  - 面板重写：2136 行单文件拆成编排层（389 行）+ `components/preview/` 六个子模块（工具条 / 历史列表 / 详情 / 辅助标签页 / 即时保存表单 / 共享格式化）。工具条含启用开关、采集模式、立即采集、实时徽标、更多设置（间隔、最小间隔、保留帧数、OCR 引擎、6 个数据源开关、隐私说明）、计数行；主体是「采集历史 + 记录详情」两栏（<900px 单列）；应用时长 / 剪贴板 / 活跃度收进底部标签页。配置改为即时保存（开关与下拉立即提交，数字输入 600ms 防抖，失败回滚），删掉单独的保存按钮与脏标记；源可用性原因内联到对应开关下，不再单独占一张状态卡。
+  - 采集历史与详情（引擎新增 RPC）：`preview.history`（最近 N 条轻量摘要，含 `text_head` 120 字，不含缩略图与全文）、`preview.frame`（按 id 取完整记录，不存在返回 `invalid_params`）、`preview.capture`（立即采集一帧，trigger 固定 `manual`，失败给中文原因）、`preview.windows`（可见顶层窗口枚举，非 Windows 明确不可用）、`preview.status.max_frames`。帧上元素预览上限 40 → 120。
+  - 实时：引擎每成功存一帧就推 `{"event":"preview.frame","data":<摘要>}`（复用 `status` 线程同一个线程安全 `LineWriter`；去重命中不推、写失败只记日志）→ 主进程 `axeuh:preview:event` 通道 → 渲染层插到历史头部。「跟随最新」默认开启，手动点选历史后自动关闭；兜底每 3 秒只拉摘要做对账，分区不可见即停。
+  - UIA 定点读取：主按钮「读取 UIA（3 秒后）」倒计时后读前台窗口，留出切窗口时间；「选择窗口…」走 `preview.windows` 列出可见窗口（Kinship 自身标「本应用」），选中后按 `hwnd` 定点读取。桌面 IPC `testPreviewUia` 入参改为可选 `{ hwnd, maxElements }`（不传时行为不变），引擎侧补 hwnd 透传测试。
+  - 验证：pc-sensor `pytest` **412 passed / 8 skipped**（基线 352/8，新增 60：历史/详情/立即采集/窗口枚举/事件/RPC/非 Windows 降级）；桌面 `npm run typecheck` 通过、`vitest` **501 条**（基线 448）、`xvfb-run playwright` 全绿；真实面用 Linux 下真引擎 stdio 冒烟（7 条请求 / 退出码 0 / stdout 纯 JSON / 无图形会话时 `preview.capture` 与 `preview.windows` 给中文原因而不是崩溃）。
+  - 已知限制：历史缓冲即引擎帧环形缓冲（默认 20、可配 1..60），缩略图仍随帧保留，后续可拆 `max_images`；窗口枚举与 UIA 真实读取必须在真 Windows 上复核（Wine 的 `UIAutomationCore` 是桩实现）。
+  - 提交：`2dee9ed`（引擎）、`2a3daaa`（主进程/preload/假引擎）、`057dc92`（渲染层）、`0ff303f`（e2e），文档随本提交。
+
 - **修复 dsh 原生工具授权在 dsh 重启后永久失效（2026-11-18）**：dsh 的 `kinship-bridge` 只把后端地址 + service token 放在内存（不落盘是有意的安全设计），所以 dsh 一重启凭据就没了；但后端只在「boot / ai_backend 变更 / 建号 / dsh 健康探针 offline→online 跃迁」四个时机推送。15 秒间隔的健康探针很容易完全错过一次几秒的重启（没有离线采样 = 没有跃迁），于是工具面（手机通知、提醒板、TTS）一直报「Kinship 桥尚未收到后端的工具授权」，直到后端或 dsh 再重启。
   - 修复：`services/dsh_tool_auth.py` 新增在线心跳 `maybe_schedule_push()`——距上次尝试超过 `REFRESH_INTERVAL_S`（60 秒）就再推一次（幂等覆盖），无 service token 时按 `TOKEN_MISSING_BACKOFF_S`（600 秒）退避以免刷告警；`services/dsh_health.py` 改成**每次在线探测**都驱动这个心跳（跃迁时 `force` 立即推一次，行为不变）。数据路径推送保持只在跃迁时发生（bridge 会落盘 `paths.json`，重启自加载，不需要心跳）。
   - 影响面：任何 bridge 重启/热重载（内存凭据丢失）都能在一个心跳周期内自愈；最坏窗口 60 秒（原来可能是永久）。
