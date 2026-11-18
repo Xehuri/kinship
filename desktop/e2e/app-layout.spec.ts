@@ -44,24 +44,33 @@ const READ_HEADER_LAYOUT = `(() => {
   }
 })()`
 
-const READ_STICKY_LAYOUT = `(() => {
+const READ_HEALTH_LAYOUT = `(() => {
   const strip = document.querySelector('[data-test="health-strip"]')
   const scroll = document.querySelector('.settings-scroll')
-  const section = document.getElementById('section-network')
+  const section = document.getElementById('section-sensor')
   if (strip === null || scroll === null || section === null) return { ok: false }
+  const style = getComputedStyle(strip)
   const stripBox = strip.getBoundingClientRect()
-  const scrollBox = scroll.getBoundingClientRect()
-  const sectionBox = section.getBoundingClientRect()
   return {
     ok: true,
-    offset: Math.round(stripBox.top - scrollBox.top),
-    radius: getComputedStyle(strip).borderTopLeftRadius,
-    sectionBelowStrip: sectionBox.top >= stripBox.bottom - 1,
+    insideSensorSection: section.contains(strip),
+    position: style.position,
+    stripHeight: Math.round(stripBox.height),
+  }
+})()`
+
+const READ_STRIP_TOP = `(() => {
+  const strip = document.querySelector('[data-test="health-strip"]')
+  const scroll = document.querySelector('.settings-scroll')
+  if (strip === null || scroll === null) return { ok: false }
+  return {
+    ok: true,
+    top: Math.round(strip.getBoundingClientRect().top),
     scrollTop: Math.round(scroll.scrollTop),
   }
 })()`
 
-test('settings layout keeps header actions visible at the 960px minimum and floats the health strip', async () => {
+test('settings layout keeps header actions visible at the 960px minimum and keeps the health strip in place', async () => {
   const sensor = await startFakeSensor({
     token: 'e2e-layout-sensor-token',
     instanceId: 'e2e-layout-instance',
@@ -105,12 +114,18 @@ test('settings layout keeps header actions visible at the 960px minimum and floa
       "document.getElementById('section-network')?.scrollIntoView({ block: 'start', behavior: 'instant' })",
     )
     await sleep(250)
-    await expect(await settings.evaluate(READ_STICKY_LAYOUT)).toMatchObject({
-      ok: true,
-      offset: 16,
-      radius: '6px',
-      sectionBelowStrip: true,
-    })
+    // 健康条已不吸顶：滚动时它随内容一起走（滚 320px，它就上移约 320px）
+    await settings.evaluate("document.querySelector('.settings-scroll')?.scrollTo({ top: 0, behavior: 'instant' })")
+    await sleep(200)
+    const stripTopAtZero = await settings.evaluate(READ_STRIP_TOP)
+    await settings.evaluate(
+      "document.querySelector('.settings-scroll')?.scrollTo({ top: 320, behavior: 'instant' })",
+    )
+    await sleep(200)
+    const stripTopScrolled = await settings.evaluate(READ_STRIP_TOP)
+    expect(stripTopAtZero.ok).toBe(true)
+    expect(stripTopScrolled.ok).toBe(true)
+    expect(stripTopScrolled.top - stripTopAtZero.top).toBeLessThan(-200)
     await expect(await settings.evaluate(READ_HEADER_LAYOUT)).toMatchObject({
       actionsInside: true,
       chipInside: true,
@@ -119,6 +134,20 @@ test('settings layout keeps header actions visible at the 960px minimum and floa
       horizontalOverflow: false,
     })
     await settings.screenshot(join(ARTIFACTS_DIR, `settings-960-network-${stamp}.png`))
+
+    await settings.evaluate(
+      "document.getElementById('section-sensor')?.scrollIntoView({ block: 'start', behavior: 'instant' })",
+    )
+    await sleep(250)
+    await expect(await settings.evaluate(READ_HEALTH_LAYOUT)).toMatchObject({
+      ok: true,
+      insideSensorSection: true,
+      position: 'static',
+    })
+    const healthStripHeight = await settings.evaluate(
+      `Math.round(document.querySelector('[data-test="health-strip"]')?.getBoundingClientRect().height ?? 0)`,
+    )
+    expect(healthStripHeight).toBeLessThanOrEqual(72)
     await settings.screenshot(join(ARTIFACTS_DIR, `settings-960-health-strip-${stamp}.png`))
 
     await desktop.app.evaluate(({ BrowserWindow }) => {
@@ -140,15 +169,12 @@ test('settings layout keeps header actions visible at the 960px minimum and floa
     await settings.screenshot(join(ARTIFACTS_DIR, `settings-1200-header-${stamp}.png`))
 
     await settings.evaluate(
-      "document.getElementById('section-network')?.scrollIntoView({ block: 'start', behavior: 'instant' })",
+      "document.getElementById('section-about')?.scrollIntoView({ block: 'start', behavior: 'instant' })",
     )
     await sleep(250)
-    await expect(await settings.evaluate(READ_STICKY_LAYOUT)).toMatchObject({
-      ok: true,
-      offset: 16,
-      radius: '6px',
-      sectionBelowStrip: true,
-    })
+    const stripTopWide = await settings.evaluate(READ_STRIP_TOP)
+    expect(stripTopWide.ok).toBe(true)
+    expect(stripTopWide.top).toBeLessThan(0)
     await expect(await settings.evaluate(READ_HEADER_LAYOUT)).toMatchObject({
       actionsInside: true,
       chipInside: true,
@@ -156,7 +182,7 @@ test('settings layout keeps header actions visible at the 960px minimum and floa
       headerAboveScroll: true,
       horizontalOverflow: false,
     })
-    await settings.screenshot(join(ARTIFACTS_DIR, `settings-1200-network-${stamp}.png`))
+    await settings.screenshot(join(ARTIFACTS_DIR, `settings-1200-about-${stamp}.png`))
   } finally {
     await desktop.close()
     await sensor.close()

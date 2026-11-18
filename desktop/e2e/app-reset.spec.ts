@@ -15,8 +15,10 @@ function sleep(ms: number): Promise<void> {
 async function waitForReadySensor(settings: SettingsPage): Promise<void> {
   const deadline = Date.now() + 20_000
   while (Date.now() < deadline) {
-    const body = await settings.text()
-    if (body.includes('运行中')) return
+    const healthy = await settings.evaluate(
+      `document.querySelector('[data-test="health-strip"]')?.getAttribute('data-tone') === 'ok'`,
+    )
+    if (healthy) return
     await sleep(100)
   }
   throw new Error(`等待采集端状态超时；当前文本：${await settings.text()}`)

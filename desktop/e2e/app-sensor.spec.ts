@@ -70,8 +70,10 @@ function readPreviewPatches(
 async function waitForSensorStatus(settings: SettingsPage): Promise<void> {
   const deadline = Date.now() + 20_000
   while (Date.now() < deadline) {
-    const body = await settings.text()
-    if (body.includes('运行中')) return
+    const healthy = await settings.evaluate(
+      `document.querySelector('[data-test="health-strip"]')?.getAttribute('data-tone') === 'ok'`,
+    )
+    if (healthy) return
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 100)
     })
@@ -112,7 +114,7 @@ test('settings save the sensor config through the fake sensor', async () => {
     expect(savedPatch?.['server_url']).toBe('http://127.0.0.1:1')
 
     await settings.waitForSelector('[data-test="health-strip"]')
-    await settings.waitForSelector('[data-test="sensor-status-card"]')
+    await settings.waitForSelector('[data-test="health-details"]')
     await settings.waitForSelector('[data-test="back-to-main-rail"]')
 
     await desktop.app.evaluate(({ BrowserWindow }) => {
@@ -170,9 +172,11 @@ test('settings save the sensor config through the fake sensor', async () => {
     expect(persistedWindow.window?.openAtLogin).toBe(true)
     await clickNavAndExpect(settings, 'about')
     await clickNavAndExpect(settings, 'sensor')
+    await settings.click('[data-test="health-details"]')
+    await settings.waitForSelector('[data-test="health-details-panel"]')
     await settings.screenshot(join(ARTIFACTS_DIR, `sensor-health-${Date.now()}.png`))
 
-    await settings.click('[data-test="open-logs-settings"]')
+    await settings.click('[data-test="health-open-logs"]')
     await settings.waitForSelector('[data-test="log-viewer"]')
     await settings.waitForSelector('[data-test="log-path-desktop"]')
     mkdirSync(join(desktop.userDataDir, 'logs'), { recursive: true })
@@ -272,7 +276,7 @@ test('saves ordered network layers and synchronizes the layer TLS to the sensor'
 })
 
 test('preview IPC returns camelCase engine data over stdio', async () => {
-  const sensor = await startFakeSensor({ instanceId: 'e2e-preview-instance' })
+  const sensor = await startFakeSensor({ instanceId: 'e2e-preview-instance', liveFrameMs: 0 })
   const desktop = await launchDesktop({
     waitForSpa: false,
     env: {
@@ -286,6 +290,15 @@ test('preview IPC returns camelCase engine data over stdio', async () => {
   try {
     const settings = await getSettingsPage(desktop)
     await settings.waitForText('桌面设置')
+
+    // 引擎 ready 握手有几百毫秒窗口，先等 IPC 真正可用再断言字段
+    await expect
+      .poll(
+        async () =>
+          settings.evaluate(`window.axeuh.getPreviewStatus().then((result) => result.ok)`),
+        { timeout: 20_000 },
+      )
+      .toBe(true)
 
     const status = await settings.evaluate(`window.axeuh.getPreviewStatus()`)
     expect(status).toMatchObject({
@@ -350,6 +363,57 @@ test('preview IPC returns camelCase engine data over stdio', async () => {
     expect(uia.data.nodes).toHaveLength(2)
     expect(uia.data.nodes[1]).toMatchObject({ role: 'Button', name: '提交', depth: 2 })
 
+    // 采集历史：轻量摘要（无缩略图/全文），按 id 取完整详情
+    const history = await settings.evaluate(`window.axeuh.getPreviewHistory(10)`)
+    expect(history.ok).toBe(true)
+    expect(history.data.total).toBe(2)
+    expect(history.data.frames).toHaveLength(2)
+    expect(typeof history.data.capacity).toBe('number')
+    expect(history.data.frames[0]).toMatchObject({
+      id: 'f1',
+      process: 'chrome.exe',
+      trigger: 'visual_change',
+      textSource: 'uia',
+      textChars: 19,
+    })
+    expect(history.data.frames[0].textHead).toContain('假引擎结构化文本')
+    expect(history.data.frames[0].thumb).toBeUndefined()
+    expect(history.data.frames[0].text).toBeUndefined()
+
+    const detail = await settings.evaluate(`window.axeuh.getPreviewFrame('f1')`)
+    expect(detail.ok).toBe(true)
+    expect(detail.data.id).toBe('f1')
+    expect(detail.data.text).toContain('假引擎结构化文本')
+    expect(detail.data.elementsPreview).toHaveLength(2)
+    const missingFrame = await settings.evaluate(`window.axeuh.getPreviewFrame('f404')`)
+    expect(missingFrame.ok).toBe(false)
+
+    // 立即采集：真的追加一帧，并进入历史
+    const captured = await settings.evaluate(`window.axeuh.capturePreviewNow()`)
+    expect(captured.ok).toBe(true)
+    expect(captured.data).toMatchObject({ ok: true })
+    expect(captured.data.id.length).toBeGreaterThan(0)
+    const historyAfterCapture = await settings.evaluate(`window.axeuh.getPreviewHistory(10)`)
+    expect(historyAfterCapture.data.total).toBe(3)
+    expect(
+      historyAfterCapture.data.frames.some(
+        (frame: { id: string }) => frame.id === captured.data.id,
+      ),
+    ).toBe(true)
+
+    // 窗口枚举 + 按 hwnd 读取 UIA（点选目标窗口的那条链路）
+    const windows = await settings.evaluate(`window.axeuh.listPreviewWindows(10)`)
+    expect(windows.ok).toBe(true)
+    expect(windows.data.available).toBe(true)
+    expect(windows.data.windows.length).toBeGreaterThanOrEqual(1)
+    const targetWindow = windows.data.windows[0]
+    expect(typeof targetWindow.hwnd).toBe('number')
+    const targetedUia = await settings.evaluate(
+      `window.axeuh.testPreviewUia({ hwnd: ${String(targetWindow.hwnd)}, maxElements: 5 })`,
+    )
+    expect(targetedUia.ok).toBe(true)
+    expect(targetedUia.data.hwnd).toBe(targetWindow.hwnd)
+
     const image = await settings.evaluate(`window.axeuh.getPreviewFrameImage('f1')`)
     expect(image).toMatchObject({ ok: true, data: { id: 'f1', mime: 'image/jpeg' } })
     expect(image.data.base64.length).toBeGreaterThan(10)
@@ -402,7 +466,7 @@ test('preview IPC returns camelCase engine data over stdio', async () => {
   }
 })
 
-test('settings render the data preview section', async () => {
+test('settings render the data preview section with history, detail and UIA target picking', async () => {
   const sensor = await startFakeSensor({ instanceId: 'e2e-preview-ui-instance' })
   const desktop = await launchDesktop({
     waitForSpa: false,
@@ -429,48 +493,144 @@ test('settings render the data preview section', async () => {
     expect(sectionText).toContain('数据预览')
     expect(sectionText).toContain('不上传服务器')
 
-    // OCR 文本在折叠的 <details> 里，innerText 不包含折叠内容，改用 textContent 校验
-    await settings.waitForSelector('[data-test="preview-ocr-list"]', 15_000)
-    const ocrText = await settings.evaluate(
-      "document.querySelector('[data-test=\"preview-ocr-list\"]')?.textContent ?? ''",
+    // 采集历史列表：假引擎种子 2 帧
+    await settings.waitForSelector('[data-test="preview-history-list"]', 20_000)
+    const initialCount = await settings.evaluate(
+      `document.querySelectorAll('[data-test="preview-history-item"]').length`,
     )
-    expect(ocrText).toContain('假引擎预览 OCR 文本')
+    expect(initialCount).toBeGreaterThanOrEqual(2)
 
-    // 帧元信息：触发原因与文本来源徽标
-    await settings.waitForSelector('[data-test="preview-frame-trigger"]', 15_000)
+    // 实时：假引擎每 1.5s 推一帧，列表在 15s 内增长，徽标进入 live 态
+    await expect
+      .poll(
+        async () =>
+          settings.evaluate(`document.querySelectorAll('[data-test="preview-history-item"]').length`),
+        { timeout: 20_000 },
+      )
+      .toBeGreaterThan(initialCount)
+    await expect
+      .poll(
+        async () =>
+          settings.evaluate(
+            `document.querySelector('[data-test="preview-realtime-badge"]')?.getAttribute('data-state') ?? ''`,
+          ),
+        { timeout: 15_000 },
+      )
+      .toBe('live')
+
+    // 选中历史里的 f1，详情展示该帧的结构化文本与触发原因
+    await settings.waitForSelector('[data-test="preview-history-item"][data-frame-id="f1"]')
+    await settings.click('[data-test="preview-history-item"][data-frame-id="f1"]')
+    await settings.waitForSelector('[data-test="preview-detail-text"]', 15_000)
+    const detailText = await settings.evaluate(
+      `document.querySelector('[data-test="preview-detail-text"]')?.textContent ?? ''`,
+    )
+    expect(detailText).toContain('假引擎结构化文本')
     const frameTrigger = await settings.evaluate(
-      "document.querySelector('[data-test=\"preview-frame-trigger\"]')?.textContent ?? ''",
+      `document.querySelector('[data-test="preview-frame-trigger"]')?.textContent ?? ''`,
     )
     expect(frameTrigger).toContain('画面变化')
     const frameTextSource = await settings.evaluate(
-      "document.querySelector('[data-test=\"preview-frame-text-source\"]')?.textContent ?? ''",
+      `document.querySelector('[data-test="preview-frame-text-source"]')?.textContent ?? ''`,
     )
     expect(frameTextSource).toContain('可访问性树')
 
-    // OCR 引擎下拉：不可用引擎带原因，切换后立即保存
-    await settings.waitForSelector('[data-test="preview-ocr-engine"]')
+    // OCR 标签页：切换后展示该帧 OCR 文本
+    await settings.click('[data-test="preview-detail-tab-ocr"]')
+    await settings.waitForSelector('[data-test="preview-detail-ocr"]', 10_000)
+    const detailOcr = await settings.evaluate(
+      `document.querySelector('[data-test="preview-detail-ocr"]')?.textContent ?? ''`,
+    )
+    expect(detailOcr).toContain('假引擎预览 OCR 文本')
+
+    // 立即采集：提示已采集，历史里出现 manual 帧
+    await settings.click('[data-test="preview-capture-now"]')
+    await settings.waitForSelector('[data-test="preview-capture-message"]', 10_000)
+    const captureMessage = await settings.evaluate(
+      `document.querySelector('[data-test="preview-capture-message"]')?.textContent ?? ''`,
+    )
+    expect(captureMessage).toContain('已采集一帧')
+    await expect
+      .poll(
+        async () =>
+          settings.evaluate(
+            `Array.from(document.querySelectorAll('[data-test="preview-history-item"]')).some((item) => (item.getAttribute('data-frame-id') ?? '').startsWith('manual-'))`,
+          ),
+        { timeout: 15_000 },
+      )
+      .toBe(true)
+
+    // 更多设置里：OCR 引擎不可用带原因，切换后即时保存
+    await settings.click('[data-test="preview-advanced-toggle"]')
+    await settings.waitForSelector('[data-test="preview-ocr-engine"]', 10_000)
     const engineOptions = await settings.evaluate(
       `Array.from(document.querySelectorAll('[data-test="preview-ocr-engine"] option')).map((option) => option.textContent ?? '')`,
     )
     expect(engineOptions).toContain('Tesseract（不可用：假引擎未安装 tesseract 命令）')
-
     await settings.select('[data-test="preview-ocr-engine"]', 'tesseract')
-    await settings.waitForText('OCR 引擎设置已保存', 15_000)
-    const enginePatches = readPreviewPatches(sensor.requests as readonly SensorRpcRequest[])
-    expect(enginePatches.some((patch) => patch['ocr_engine'] === 'tesseract')).toBe(true)
+    await expect
+      .poll(
+        async () =>
+          readPreviewPatches(sensor.requests as readonly SensorRpcRequest[]).some(
+            (patch) => patch['ocr_engine'] === 'tesseract',
+          ),
+        { timeout: 15_000 },
+      )
+      .toBe(true)
 
-    // UIA 一键测试：点击后出现纯文本诊断结果
+    // 读取 UIA：3 秒倒计时后读前台窗口，结果显示应用与节点
     await settings.click('[data-test="preview-uia-test"]')
-    await settings.waitForSelector('[data-test="preview-uia-test-result"]', 15_000)
+    await settings.waitForSelector('[data-test="preview-uia-countdown"]', 5_000)
+    await settings.waitForSelector('[data-test="preview-uia-test-result"]', 25_000)
     const uiaResult = await settings.evaluate(
-      "document.querySelector('[data-test=\"preview-uia-test-result\"]')?.textContent ?? ''",
+      `document.querySelector('[data-test="preview-uia-test-result"]')?.textContent ?? ''`,
     )
     expect(uiaResult).toContain('chrome.exe')
-    expect(uiaResult).toContain('128')
-    expect(uiaResult).toContain('Document')
+
+    // 选择窗口：按 hwnd 定点读取，避免只读到自己
+    await settings.click('[data-test="preview-uia-window-select"]')
+    await settings.waitForSelector('[data-test="preview-uia-window-option"]', 15_000)
+    const windowHwnd = await settings.evaluate(
+      `Number(document.querySelector('[data-test="preview-uia-window-option"]')?.getAttribute('data-hwnd') ?? '0')`,
+    )
+    expect(windowHwnd).toBeGreaterThan(0)
+    await settings.click('[data-test="preview-uia-window-option"]')
+    await expect
+      .poll(
+        async () =>
+          (sensor.requests as readonly SensorRpcRequest[])
+            .filter((request) => request.method === 'preview.uia.test')
+            .some(
+              (request) =>
+                (request.params as Record<string, unknown> | undefined)?.['hwnd'] === windowHwnd,
+            ),
+        { timeout: 20_000 },
+      )
+      .toBe(true)
 
     mkdirSync(ARTIFACTS_DIR, { recursive: true })
-    await settings.screenshot(join(ARTIFACTS_DIR, `settings-preview-${Date.now()}.png`))
+    const stamp = Date.now()
+    // 收起「更多设置」，把「采集历史 + 记录详情」两栏滚进视口再截图（首屏证据）
+    await settings.click('[data-test="preview-advanced-toggle"]')
+    await sleep(250)
+    await settings.evaluate(
+      `document.querySelector('[data-test="preview-history-item"][data-frame-id="f1"]')?.scrollIntoView({ block: 'center', behavior: 'instant' })`,
+    )
+    await sleep(300)
+    await settings.screenshot(join(ARTIFACTS_DIR, `settings-preview-${stamp}.png`))
+    await settings.click('[data-test="preview-detail-tab-text"]')
+    await sleep(200)
+    await settings.evaluate(
+      `document.querySelector('[data-test="preview-detail-text"]')?.scrollIntoView({ block: 'center', behavior: 'instant' })`,
+    )
+    await sleep(250)
+    await settings.screenshot(join(ARTIFACTS_DIR, `settings-preview-detail-${stamp}.png`))
+    // 工具条与计数行（实时徽标 + 立即采集）单独截一张
+    await settings.evaluate(
+      `document.querySelector('[data-test="preview-toolbar"]')?.scrollIntoView({ block: 'start', behavior: 'instant' })`,
+    )
+    await sleep(250)
+    await settings.screenshot(join(ARTIFACTS_DIR, `settings-preview-toolbar-${stamp}.png`))
   } finally {
     await desktop.close()
     await sensor.close()
