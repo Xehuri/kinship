@@ -173,11 +173,112 @@ export interface PreviewSourceState {
   detail?: string
 }
 
-export type PreviewSourceKey = 'screen' | 'ocr' | 'apps' | 'clipboard' | 'activity'
+export type PreviewSourceKey = 'screen' | 'ocr' | 'uia' | 'apps' | 'clipboard' | 'activity'
+
+/** 采集模式：事件驱动（默认）或固定间隔（旧行为）。 */
+export type PreviewCaptureMode = 'event' | 'interval'
+
+/** 帧触发原因；引擎新增原因时桌面端按未知处理，不做类型收窄。 */
+export type PreviewTrigger =
+  | 'app_switch'
+  | 'window_focus'
+  | 'clipboard'
+  | 'typing_pause'
+  | 'visual_change'
+  | 'idle'
+  | 'manual'
+
+/** 帧文本来源：可访问性树 / OCR / 混合 / 无。 */
+export type PreviewTextSource = 'uia' | 'ocr' | 'hybrid' | 'none'
+
+/** OCR 引擎标识；未知引擎按字符串透传，这里只列契约内取值。 */
+export type PreviewOcrEngineId = 'auto' | 'winsdk' | 'tesseract' | 'rapidocr' | 'off'
+
+/** 元素矩形：[左, 上, 右, 下]（只读，渲染层只读取不修改）。 */
+export type PreviewElementRect = readonly [number, number, number, number]
+
+/** OCR 引擎能力项（status.ocr.engines）。 */
+export interface PreviewOcrEngine {
+  id: string
+  label: string
+  available: boolean
+  detail: string
+  lang: string
+}
+
+/** UI Automation 元素节点（status / 帧元素预览 / uia.test 共用）。 */
+export interface PreviewUiaNode {
+  role: string
+  name: string
+  value: string
+  rect: PreviewElementRect | null
+  depth: number
+}
+
+/** status.ocr：当前选中引擎、实际生效引擎与候选列表。 */
+export interface PreviewOcrStatus {
+  selected: string
+  engine: string
+  available: boolean
+  detail: string
+  engines: readonly PreviewOcrEngine[]
+}
+
+/** status.uia.last：最近一次 UIA 探测结果。 */
+export interface PreviewUiaLast {
+  app: string
+  title: string
+  url: string
+  elements: number
+  chars: number
+  elapsedMs: number
+  error: string
+  /** 引擎实际给出的最近一次原因（与 error 并存，可能为空）。 */
+  detail: string
+}
+
+/** status.uia：UIA 数据源能力与最近探测。 */
+export interface PreviewUiaStatus {
+  selected: string
+  available: boolean
+  detail: string
+  last?: PreviewUiaLast
+}
+
+/** 帧上的 UIA 摘要信息。 */
+export interface PreviewUiaInfo {
+  app: string
+  title: string
+  url: string
+  elements: number
+  chars: number
+  truncated: boolean
+  elapsedMs: number
+  detail: string
+}
+
+/** preview.uia.test 返回的快照（人工诊断用，nodes 最多 40 条）。 */
+export interface PreviewUiaSnapshot {
+  app: string
+  title: string
+  url: string
+  hwnd: number
+  windowRect: PreviewElementRect | null
+  elements: number
+  chars: number
+  truncated: boolean
+  elapsedMs: number
+  textHash: string
+  error: string
+  text: string
+  nodes: readonly PreviewUiaNode[]
+}
 
 export interface PreviewStatus {
   enabled: boolean
   intervalSeconds: number
+  minIntervalSeconds?: number
+  captureMode?: string
   platform: string
   privacy: string
   sources: Record<PreviewSourceKey, PreviewSourceState>
@@ -189,6 +290,8 @@ export interface PreviewStatus {
     appEvents: number
     activityMinutes: number
   }
+  uia?: PreviewUiaStatus
+  ocr?: PreviewOcrStatus
   lastFrameAt?: string
 }
 
@@ -199,6 +302,8 @@ export interface PreviewOcr {
   chars: number
   truncated: boolean
   text: string
+  /** 识别失败原因；成功时为空串或缺失。 */
+  detail?: string
 }
 
 export interface PreviewFrame {
@@ -210,6 +315,26 @@ export interface PreviewFrame {
   changeRatio: number
   process: string
   title: string
+  /** 触发原因，取值见契约 §3（app_switch / window_focus / ...）；旧引擎缺失为空。 */
+  trigger?: string
+  /** 触发细节（如 `chrome.exe → Code.exe`）。 */
+  triggerDetail?: string
+  /** 文本来源：uia / ocr / hybrid / none；旧引擎缺失为空。 */
+  textSource?: string
+  /** 最终文本（已规范化、截断到 4000 字符）。 */
+  text?: string
+  /** 最终文本字符数。 */
+  textChars?: number
+  /** 文本内容 hash（sha1 前 16 位）。 */
+  textHash?: string
+  /** 采集前后焦点是否一致；false 时文本被丢弃。 */
+  aligned?: boolean
+  /** 该帧被后续事件挂靠（内容去重命中）的次数。 */
+  dedupedHits?: number
+  /** 该帧的 UIA 摘要；无 UIA 数据时为 null。 */
+  uia?: PreviewUiaInfo | null
+  /** 元素预览（引擎侧最多 40 条）。 */
+  elementsPreview?: readonly PreviewUiaNode[]
   ocr: PreviewOcr | null
 }
 
@@ -268,6 +393,17 @@ export interface PreviewActivity {
 export interface PreviewConfigPatch {
   enabled?: boolean
   intervalSeconds?: number
+  /** 软触发去抖窗口（1..60 秒）；硬触发不受限。 */
+  minIntervalSeconds?: number
+  /** 采集模式：事件驱动（event）或固定间隔（interval）。 */
+  captureMode?: PreviewCaptureMode
+  ocrEngine?: PreviewOcrEngineId
+  /** 空串表示跟随引擎默认语言。 */
+  ocrLang?: string
+  /** OCR 前放大倍率，0 表示引擎默认，范围 0..3。 */
+  ocrScale?: number
+  /** 命中即跳过整帧的进程名列表（隐私门）。 */
+  privacySkipProcesses?: string[]
   sources?: Partial<Record<PreviewSourceKey, boolean>>
 }
 

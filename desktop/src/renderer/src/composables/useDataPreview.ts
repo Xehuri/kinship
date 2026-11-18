@@ -7,6 +7,7 @@ import type {
   PreviewFrameImage,
   PreviewFrames,
   PreviewStatus,
+  PreviewUiaSnapshot,
 } from '../../../shared/types'
 import { useDesktopApi } from './useDesktopApi'
 
@@ -42,7 +43,7 @@ function imageDataUrl(image: PreviewFrameImage): string {
 }
 
 /**
- * 封装 7 个 window.axeuh 预览接口，并提供轮询生命周期与逐卡片错误状态。
+ * 封装 8 个 window.axeuh 预览接口，并提供轮询生命周期与逐卡片错误状态。
  *
  * 每个接口独立落到自己的 ref/error 上：单个接口失败只影响对应卡片，不会阻断
  * 其他卡片，也不会触发全局错误。轮询只在 start() 后运行，stop() 用于分区不可
@@ -61,6 +62,11 @@ export function useDataPreview() {
   const appsError = ref<string | null>(null)
   const clipboardError = ref<string | null>(null)
   const activityError = ref<string | null>(null)
+
+  // UIA 一键测试：只保存最近一次结果，不参与轮询。
+  const uiaTest = ref<PreviewUiaSnapshot | null>(null)
+  const uiaTestError = ref<string | null>(null)
+  const testingUia = ref(false)
 
   const loading = ref(false)
   const saving = ref(false)
@@ -187,6 +193,22 @@ export function useDataPreview() {
     return { ok: true, dataUrl: imageDataUrl(result.data) }
   }
 
+  /** 一键读取当前前台窗口的 UIA 树；按钮侧负责防重复点击，这里再加一道互斥。 */
+  async function testUia(): Promise<void> {
+    if (disposed || testingUia.value) return
+    testingUia.value = true
+    uiaTest.value = null
+    uiaTestError.value = null
+    const result = await api.testPreviewUia()
+    if (disposed) return
+    testingUia.value = false
+    if (!result.ok) {
+      uiaTestError.value = messageOf(result.error, 'UIA 读取失败')
+      return
+    }
+    uiaTest.value = result.data
+  }
+
   onBeforeUnmount(dispose)
 
   return {
@@ -200,6 +222,9 @@ export function useDataPreview() {
     appsError: readonly(appsError),
     clipboardError: readonly(clipboardError),
     activityError: readonly(activityError),
+    uiaTest: readonly(uiaTest),
+    uiaTestError: readonly(uiaTestError),
+    testingUia: readonly(testingUia),
     loading: readonly(loading),
     saving: readonly(saving),
     refresh,
@@ -207,5 +232,6 @@ export function useDataPreview() {
     stop,
     saveConfig,
     loadFrameImage,
+    testUia,
   }
 }

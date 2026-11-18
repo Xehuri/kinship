@@ -7,7 +7,7 @@ import { IPC } from '../../src/shared/ipc'
 import type { AppController } from '../../src/main/app-controller'
 import type { SensorPaths } from '../../src/main/lib/sensor-paths'
 import type { SensorSupervisor } from '../../src/main/lib/sensor-supervisor'
-import type { PreviewStatus, SensorStatus } from '../../src/shared/types'
+import type { PreviewStatus, PreviewUiaSnapshot, SensorStatus } from '../../src/shared/types'
 
 const electronHarness = vi.hoisted(() => {
   type Handler = (
@@ -45,11 +45,14 @@ const STATUS: SensorStatus = {
 const PREVIEW_STATUS: PreviewStatus = {
   enabled: true,
   intervalSeconds: 20,
+  minIntervalSeconds: 3,
+  captureMode: 'event',
   platform: 'win32',
   privacy: '仅本机',
   sources: {
     screen: { enabled: true, available: true },
     ocr: { enabled: true, available: true },
+    uia: { enabled: true, available: true },
     apps: { enabled: true, available: true },
     clipboard: { enabled: false, available: true },
     activity: { enabled: true, available: true },
@@ -62,6 +65,35 @@ const PREVIEW_STATUS: PreviewStatus = {
     appEvents: 0,
     activityMinutes: 0,
   },
+  uia: { selected: 'uiautomation', available: true, detail: '' },
+  ocr: {
+    selected: 'auto',
+    engine: 'winsdk',
+    available: true,
+    detail: '',
+    engines: [
+      { id: 'auto', label: '自动', available: true, detail: '', lang: '' },
+      { id: 'winsdk', label: 'Windows 系统 OCR', available: true, detail: '', lang: 'zh-Hans' },
+    ],
+  },
+}
+
+const UIA_SNAPSHOT: PreviewUiaSnapshot = {
+  app: 'chrome.exe',
+  title: '页面标题',
+  url: 'https://example.test',
+  hwnd: 132456,
+  windowRect: [0, 0, 1920, 1040],
+  elements: 128,
+  chars: 1843,
+  truncated: false,
+  elapsedMs: 46,
+  textHash: 'ab12cd34',
+  error: '',
+  text: '结构化文本',
+  nodes: [
+    { role: 'Document', name: '页面标题', value: '', rect: [0, 0, 1920, 1040], depth: 0 },
+  ],
 }
 
 function createPaths(root: string): SensorPaths {
@@ -112,6 +144,7 @@ describe('preview IPC', () => {
       })),
       getPreviewClipboard: vi.fn(async () => ({ available: true, enabled: false, items: [] })),
       getPreviewActivity: vi.fn(async () => ({ available: true, idleSeconds: 0, minutes: [] })),
+      testPreviewUia: vi.fn(async () => UIA_SNAPSHOT),
       getStatus: vi.fn(async () => STATUS),
     }
     const controller = {
@@ -139,6 +172,7 @@ describe('preview IPC', () => {
       IPC.PREVIEW_APPS_GET,
       IPC.PREVIEW_CLIPBOARD_GET,
       IPC.PREVIEW_ACTIVITY_GET,
+      IPC.PREVIEW_UIA_TEST,
     ]) {
       expect(electronHarness.handlers.has(channel)).toBe(true)
     }
@@ -164,7 +198,13 @@ describe('preview IPC', () => {
       {
         enabled: false,
         intervalSeconds: 30,
-        sources: { screen: false, clipboard: true, bogus: true },
+        minIntervalSeconds: 5,
+        captureMode: 'event',
+        ocrEngine: 'tesseract',
+        ocrLang: ' chi_sim+eng ',
+        ocrScale: 1.5,
+        privacySkipProcesses: ['KeePass.exe', ' 1Password.exe ', 'KeePass.exe', ''],
+        sources: { screen: false, clipboard: true, uia: false, bogus: true },
         unknown: 'drop-me',
       },
     )
@@ -173,7 +213,49 @@ describe('preview IPC', () => {
     expect(supervisor.savePreviewConfig).toHaveBeenCalledWith({
       enabled: false,
       intervalSeconds: 30,
-      sources: { screen: false, clipboard: true },
+      minIntervalSeconds: 5,
+      captureMode: 'event',
+      ocrEngine: 'tesseract',
+      ocrLang: 'chi_sim+eng',
+      ocrScale: 1.5,
+      privacySkipProcesses: ['KeePass.exe', '1Password.exe'],
+      sources: { screen: false, clipboard: true, uia: false },
+    })
+  })
+
+  it('drops invalid preview config fields and clamps the OCR scale', async () => {
+    const { supervisor } = setup()
+    const handler = electronHarness.handlers.get(IPC.PREVIEW_CONFIG_SAVE)
+
+    await handler?.(
+      { sender: { id: 7 } },
+      {
+        minIntervalSeconds: 500,
+        captureMode: 'burst',
+        ocrEngine: 'magic',
+        ocrLang: 'x'.repeat(200),
+        ocrScale: 9,
+        privacySkipProcesses: 'KeePass.exe',
+        sources: { uia: 'yes' },
+      },
+    )
+
+    expect(supervisor.savePreviewConfig).toHaveBeenCalledWith({ ocrScale: 3 })
+  })
+
+  it('lets the panel clear the OCR language and the privacy process list', async () => {
+    const { supervisor } = setup()
+    const handler = electronHarness.handlers.get(IPC.PREVIEW_CONFIG_SAVE)
+
+    await handler?.(
+      { sender: { id: 7 } },
+      { ocrLang: '', privacySkipProcesses: [], ocrScale: 0 },
+    )
+
+    expect(supervisor.savePreviewConfig).toHaveBeenCalledWith({
+      ocrLang: '',
+      privacySkipProcesses: [],
+      ocrScale: 0,
     })
   })
 
@@ -240,6 +322,42 @@ describe('preview IPC', () => {
     expect(result).toMatchObject({
       ok: false,
       error: 'PC 采集端未运行',
+      code: 'HANDLER_ERROR',
+    })
+  })
+
+  it('passes through a single UIA snapshot for the settings view', async () => {
+    const { supervisor } = setup()
+    const handler = electronHarness.handlers.get(IPC.PREVIEW_UIA_TEST)
+
+    const result = await handler?.({ sender: { id: 7 } })
+
+    expect(result).toEqual({ ok: true, data: UIA_SNAPSHOT })
+    expect(supervisor.testPreviewUia).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects UIA test calls from senders other than the settings view', async () => {
+    const { supervisor } = setup()
+    const handler = electronHarness.handlers.get(IPC.PREVIEW_UIA_TEST)
+
+    const result = await handler?.({ sender: { id: 99 } })
+
+    expect(result).toMatchObject({ ok: false, code: 'FORBIDDEN' })
+    expect(supervisor.testPreviewUia).not.toHaveBeenCalled()
+  })
+
+  it('reports a UIA test timeout as a readable HANDLER_ERROR', async () => {
+    const { supervisor } = setup()
+    supervisor.testPreviewUia.mockRejectedValueOnce(
+      new Error('采集引擎请求超时：preview.uia.test'),
+    )
+    const handler = electronHarness.handlers.get(IPC.PREVIEW_UIA_TEST)
+
+    const result = await handler?.({ sender: { id: 7 } })
+
+    expect(result).toMatchObject({
+      ok: false,
+      error: '采集引擎请求超时：preview.uia.test',
       code: 'HANDLER_ERROR',
     })
   })

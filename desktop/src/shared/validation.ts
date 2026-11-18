@@ -7,7 +7,9 @@ import type {
   NetworkLayer,
   NetworkLayerTlsMode,
   NetworkLayerType,
+  PreviewCaptureMode,
   PreviewConfigPatch,
+  PreviewOcrEngineId,
   PreviewSourceKey,
   SensorConfigPatch,
   TransportConfig,
@@ -435,16 +437,38 @@ export function normalizeSensorPatch(value: unknown): SensorConfigPatch {
   return patch
 }
 
-// 预览配置只接受契约字段：enabled、intervalSeconds、sources；其余键一律丢弃。
+// 预览配置只接受契约字段：enabled、intervalSeconds、minIntervalSeconds、captureMode、
+// ocrEngine、ocrLang、ocrScale、privacySkipProcesses、sources；其余键一律丢弃。
 const PREVIEW_SOURCE_KEYS: readonly PreviewSourceKey[] = [
   'screen',
   'ocr',
+  'uia',
   'apps',
   'clipboard',
   'activity',
 ]
+const PREVIEW_CAPTURE_MODES: ReadonlySet<string> = new Set<PreviewCaptureMode>([
+  'event',
+  'interval',
+])
+const PREVIEW_OCR_ENGINES: ReadonlySet<string> = new Set<PreviewOcrEngineId>([
+  'auto',
+  'winsdk',
+  'tesseract',
+  'rapidocr',
+  'off',
+])
 const MIN_PREVIEW_INTERVAL_SECONDS = 1
 const MAX_PREVIEW_INTERVAL_SECONDS = 3600
+// 软触发去抖窗口（契约 v2：1..60 秒）
+const MIN_PREVIEW_MIN_INTERVAL_SECONDS = 1
+const MAX_PREVIEW_MIN_INTERVAL_SECONDS = 60
+// OCR 放大倍率（契约 v2：0..3，0 表示引擎默认）
+const MIN_PREVIEW_OCR_SCALE = 0
+const MAX_PREVIEW_OCR_SCALE = 3
+const MAX_PREVIEW_OCR_LANG_LENGTH = 64
+const MAX_PREVIEW_SKIP_PROCESSES = 32
+const MAX_PREVIEW_SKIP_PROCESS_LENGTH = 120
 const DEFAULT_PREVIEW_FRAMES_LIMIT = 10
 const MAX_PREVIEW_FRAMES_LIMIT = 50
 const DEFAULT_PREVIEW_APPS_LIMIT = 10
@@ -466,6 +490,52 @@ export function normalizePreviewPatch(value: unknown): PreviewConfigPatch {
     if (rounded >= MIN_PREVIEW_INTERVAL_SECONDS && rounded <= MAX_PREVIEW_INTERVAL_SECONDS) {
       patch.intervalSeconds = rounded
     }
+  }
+
+  const minInterval = value.minIntervalSeconds
+  if (typeof minInterval === 'number' && Number.isFinite(minInterval)) {
+    const rounded = Math.round(minInterval)
+    if (
+      rounded >= MIN_PREVIEW_MIN_INTERVAL_SECONDS &&
+      rounded <= MAX_PREVIEW_MIN_INTERVAL_SECONDS
+    ) {
+      patch.minIntervalSeconds = rounded
+    }
+  }
+
+  const captureMode = value.captureMode
+  if (typeof captureMode === 'string' && PREVIEW_CAPTURE_MODES.has(captureMode)) {
+    patch.captureMode = captureMode as PreviewCaptureMode
+  }
+
+  const ocrEngine = value.ocrEngine
+  if (typeof ocrEngine === 'string' && PREVIEW_OCR_ENGINES.has(ocrEngine)) {
+    patch.ocrEngine = ocrEngine as PreviewOcrEngineId
+  }
+
+  const ocrLang = value.ocrLang
+  if (typeof ocrLang === 'string' && ocrLang.trim().length <= MAX_PREVIEW_OCR_LANG_LENGTH) {
+    // 空串是合法值：表示回到引擎默认语言。
+    patch.ocrLang = ocrLang.trim()
+  }
+
+  const ocrScale = value.ocrScale
+  if (typeof ocrScale === 'number' && Number.isFinite(ocrScale)) {
+    patch.ocrScale = Math.min(MAX_PREVIEW_OCR_SCALE, Math.max(MIN_PREVIEW_OCR_SCALE, ocrScale))
+  }
+
+  const rawSkipProcesses = value.privacySkipProcesses
+  if (Array.isArray(rawSkipProcesses)) {
+    const processes: string[] = []
+    for (const item of rawSkipProcesses) {
+      if (typeof item !== 'string') continue
+      const name = item.trim()
+      if (name.length === 0 || name.length > MAX_PREVIEW_SKIP_PROCESS_LENGTH) continue
+      if (!processes.includes(name)) processes.push(name)
+      if (processes.length >= MAX_PREVIEW_SKIP_PROCESSES) break
+    }
+    // 空数组是合法值：表示清空隐私门。
+    patch.privacySkipProcesses = processes
   }
 
   const rawSources = value.sources

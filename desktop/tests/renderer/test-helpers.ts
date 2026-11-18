@@ -12,6 +12,7 @@ import type {
   PreviewFrame,
   PreviewFrames,
   PreviewStatus,
+  PreviewUiaSnapshot,
   SensorConfigView,
   SensorStatus,
   ServerTestResult,
@@ -103,11 +104,14 @@ export function makePreviewStatus(overrides: Partial<PreviewStatus> = {}): Previ
   return {
     enabled: true,
     intervalSeconds: 20,
+    minIntervalSeconds: 3,
+    captureMode: 'event',
     platform: 'win32',
     privacy: '所有预览数据仅保存在本机内存，不上传服务器',
     sources: {
       screen: { enabled: true, available: true, engine: 'mss', detail: '' },
       ocr: { enabled: true, available: true, engine: 'winsdk', detail: '' },
+      uia: { enabled: true, available: true, engine: 'uiautomation', detail: '' },
       apps: { enabled: true, available: true, detail: '' },
       clipboard: { enabled: false, available: true, detail: '' },
       activity: { enabled: true, available: true, detail: '' },
@@ -119,6 +123,39 @@ export function makePreviewStatus(overrides: Partial<PreviewStatus> = {}): Previ
       clipboardItems: 0,
       appEvents: 24,
       activityMinutes: 5,
+    },
+    ocr: {
+      selected: 'auto',
+      engine: 'winsdk',
+      available: true,
+      detail: '',
+      engines: [
+        { id: 'auto', label: '自动（优先系统 OCR）', available: true, detail: '', lang: '' },
+        { id: 'winsdk', label: 'Windows 系统 OCR', available: true, detail: '', lang: 'zh-Hans' },
+        {
+          id: 'tesseract',
+          label: 'Tesseract',
+          available: false,
+          detail: '未检测到 tesseract 命令',
+          lang: '',
+        },
+        { id: 'off', label: '关闭 OCR', available: true, detail: '', lang: '' },
+      ],
+    },
+    uia: {
+      selected: 'uiautomation',
+      available: true,
+      detail: '',
+      last: {
+        app: 'chrome.exe',
+        title: '页面标题',
+        url: 'https://example.test',
+        elements: 128,
+        chars: 900,
+        elapsedMs: 45,
+        error: '',
+        detail: '',
+      },
     },
     lastFrameAt: '2026-11-18T12:30:00+08:00',
     ...overrides,
@@ -135,6 +172,28 @@ export function makePreviewFrame(overrides: Partial<PreviewFrame> = {}): Preview
     changeRatio: 0.32,
     process: 'chrome.exe',
     title: '页面标题',
+    trigger: 'visual_change',
+    triggerDetail: 'chrome.exe → Code.exe',
+    textSource: 'uia',
+    text: '可访问性树里的结构化文本：页面标题',
+    textChars: 17,
+    textHash: 'ab12cd34ef56',
+    aligned: true,
+    dedupedHits: 0,
+    uia: {
+      app: 'chrome.exe',
+      title: '页面标题',
+      url: 'https://example.test',
+      elements: 128,
+      chars: 900,
+      truncated: false,
+      elapsedMs: 45,
+      detail: '',
+    },
+    elementsPreview: [
+      { role: 'Document', name: '页面标题', value: '', rect: [0, 0, 1920, 1040], depth: 0 },
+      { role: 'Button', name: '提交', value: '', rect: [10, 20, 110, 60], depth: 2 },
+    ],
     ocr: {
       engine: 'winsdk',
       ms: 120,
@@ -152,6 +211,30 @@ export function makePreviewFrames(
   overrides: Partial<PreviewFrames> = {},
 ): PreviewFrames {
   return { frames: [...frames], total: frames.length, ...overrides }
+}
+
+export function makePreviewUiaSnapshot(
+  overrides: Partial<PreviewUiaSnapshot> = {},
+): PreviewUiaSnapshot {
+  return {
+    app: 'chrome.exe',
+    title: '页面标题',
+    url: 'https://example.test',
+    hwnd: 132456,
+    windowRect: [0, 0, 1920, 1040],
+    elements: 128,
+    chars: 1843,
+    truncated: false,
+    elapsedMs: 46,
+    textHash: 'ab12cd34ef56',
+    error: '',
+    text: '结构化文本',
+    nodes: [
+      { role: 'Document', name: '页面标题', value: '', rect: [0, 0, 1920, 1040], depth: 0 },
+      { role: 'Button', name: '提交', value: '', rect: [10, 20, 110, 60], depth: 2 },
+    ],
+    ...overrides,
+  }
 }
 
 export function makePreviewApps(overrides: Partial<PreviewApps> = {}): PreviewApps {

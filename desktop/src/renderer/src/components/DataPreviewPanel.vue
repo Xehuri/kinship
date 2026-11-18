@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import {
+  Accessibility,
   Activity,
   AppWindow,
   CircleAlert,
   ClipboardList,
   Gauge,
   ImageOff,
+  ListTree,
   LoaderCircle,
   RefreshCw,
   ScanEye,
@@ -18,11 +20,16 @@ import {
 import type {
   PreviewActivityBucket,
   PreviewAppRow,
+  PreviewCaptureMode,
   PreviewConfigPatch,
+  PreviewElementRect,
   PreviewFrame,
   PreviewOcr,
+  PreviewOcrEngine,
+  PreviewOcrEngineId,
   PreviewSourceKey,
   PreviewStatus,
+  PreviewUiaNode,
 } from '../../../shared/types'
 import { useDataPreview } from '../composables/useDataPreview'
 import { formatCount, formatDateTime } from '../lib/format'
@@ -46,6 +53,11 @@ interface SourceItem {
 const SOURCE_ITEMS: readonly SourceItem[] = [
   { key: 'screen', label: '屏幕帧', hint: '定时截取屏幕，只保留变化较大的帧。' },
   { key: 'ocr', label: 'OCR 文本', hint: '识别屏幕上的文字，用于本机预览。' },
+  {
+    key: 'uia',
+    label: 'UI Automation',
+    hint: '读取前台窗口的可访问性树，作为结构化文本的首选来源。',
+  },
   { key: 'apps', label: '应用时长', hint: '记录前台应用与窗口标题的停留时长。' },
   { key: 'clipboard', label: '剪贴板', hint: '记录本机复制的文本，关闭后不再读取。' },
   { key: 'activity', label: '活跃度', hint: '按分钟记录键鼠活跃时长与当前空闲秒数。' },
@@ -67,6 +79,9 @@ interface OcrEntry {
 interface PreviewFormState {
   enabled: boolean
   intervalSeconds: number
+  minIntervalSeconds: number
+  captureMode: PreviewCaptureMode
+  ocrEngine: string
   sources: Record<PreviewSourceKey, boolean>
 }
 
@@ -81,17 +96,32 @@ const framesError = preview.framesError
 const appsError = preview.appsError
 const clipboardError = preview.clipboardError
 const activityError = preview.activityError
+const uiaTest = preview.uiaTest
+const uiaTestError = preview.uiaTestError
+const testingUia = preview.testingUia
 const loading = preview.loading
 const saving = preview.saving
 
 const form = reactive<PreviewFormState>({
   enabled: false,
   intervalSeconds: 20,
-  sources: { screen: false, ocr: false, apps: false, clipboard: false, activity: false },
+  minIntervalSeconds: 3,
+  captureMode: 'event',
+  ocrEngine: 'auto',
+  sources: {
+    screen: false,
+    ocr: false,
+    uia: false,
+    apps: false,
+    clipboard: false,
+    activity: false,
+  },
 })
 const dirty = ref(false)
 const saveMessage = ref('')
 const saveTone = ref<'success' | 'danger'>('success')
+const ocrEngineMessage = ref('')
+const ocrEngineTone = ref<'success' | 'danger'>('success')
 
 const lightboxOpen = ref(false)
 const lightboxFrameId = ref('')
@@ -129,11 +159,14 @@ onBeforeUnmount(() => {
 function seedForm(next: PreviewStatus): void {
   form.enabled = next.enabled
   form.intervalSeconds = next.intervalSeconds
-  form.sources.screen = next.sources.screen.enabled
-  form.sources.ocr = next.sources.ocr.enabled
-  form.sources.apps = next.sources.apps.enabled
-  form.sources.clipboard = next.sources.clipboard.enabled
-  form.sources.activity = next.sources.activity.enabled
+  form.minIntervalSeconds = next.minIntervalSeconds ?? 3
+  form.captureMode = next.captureMode === 'interval' ? 'interval' : 'event'
+  const selectedEngine = next.ocr?.selected
+  form.ocrEngine =
+    typeof selectedEngine === 'string' && selectedEngine.length > 0 ? selectedEngine : 'auto'
+  for (const item of SOURCE_ITEMS) {
+    form.sources[item.key] = next.sources[item.key]?.enabled === true
+  }
 }
 
 function markDirty(): void {
@@ -152,19 +185,30 @@ function onSourceChange(key: PreviewSourceKey, value: boolean): void {
 }
 
 function buildPatch(): PreviewConfigPatch {
-  return {
+  const patch: PreviewConfigPatch = {
     enabled: form.enabled,
     intervalSeconds: Number(form.intervalSeconds),
     sources: {
       screen: form.sources.screen,
       ocr: form.sources.ocr,
+      uia: form.sources.uia,
       apps: form.sources.apps,
       clipboard: form.sources.clipboard,
       activity: form.sources.activity,
     },
   }
+  // 旧版引擎不会返回这些字段：只在下发目标认识它们时才带上，避免覆盖未知配置。
+  if (status.value?.captureMode !== undefined) patch.captureMode = form.captureMode
+  if (status.value?.minIntervalSeconds !== undefined) {
+    patch.minIntervalSeconds = Number(form.minIntervalSeconds)
+  }
+  if (status.value?.ocr !== undefined) {
+    patch.ocrEngine = form.ocrEngine as PreviewOcrEngineId
+  }
+  return patch
 }
 
+const intervalLabel = computed(() => (form.captureMode === 'event' ? '空闲兜底间隔' : '采集间隔'))
 const intervalError = computed(() => {
   const value = Number(form.intervalSeconds)
   if (!Number.isFinite(value)) return '采集间隔需为数字'
@@ -172,7 +216,20 @@ const intervalError = computed(() => {
   return ''
 })
 
-const canSave = computed(() => status.value !== null && !saving.value && intervalError.value.length === 0)
+const minIntervalError = computed(() => {
+  const value = Number(form.minIntervalSeconds)
+  if (!Number.isFinite(value)) return '最小间隔需为数字'
+  if (value < 1 || value > 60) return '最小间隔需在 1-60 秒之间'
+  return ''
+})
+
+const canSave = computed(
+  () =>
+    status.value !== null &&
+    !saving.value &&
+    intervalError.value.length === 0 &&
+    minIntervalError.value.length === 0,
+)
 
 const counters = computed(() => {
   const current = status.value
@@ -261,7 +318,73 @@ const activityLastMinute = computed(
   () => activityBuckets.value[activityBuckets.value.length - 1]?.minute ?? '',
 )
 
-const ocrEngine = computed(() => status.value?.sources.ocr.engine ?? '')
+const ocrEngines = computed<readonly PreviewOcrEngine[]>(() => status.value?.ocr?.engines ?? [])
+const ocrActiveEngine = computed(() => {
+  const capability = status.value?.ocr
+  const engine = capability !== undefined ? capability.engine.trim() : ''
+  if (engine.length > 0) return engine
+  return status.value?.sources.ocr.engine ?? ''
+})
+
+const uiaStatus = computed(() => status.value?.uia ?? null)
+const uiaAvailable = computed(() => {
+  const capability = uiaStatus.value
+  if (capability !== null) return capability.available
+  return status.value?.sources.uia.available === true
+})
+const uiaBadgeText = computed(() => {
+  if (status.value?.uia === undefined) return '未知'
+  return uiaAvailable.value ? '可用' : '不可用'
+})
+const uiaBadgeTone = computed<'ok' | 'danger' | 'neutral'>(() => {
+  if (status.value?.uia === undefined) return 'neutral'
+  return uiaAvailable.value ? 'ok' : 'danger'
+})
+const uiaEngineText = computed(() => {
+  const selected = uiaStatus.value?.selected ?? ''
+  const engine = status.value?.sources.uia.engine ?? ''
+  if (selected.length > 0 && engine.length > 0 && selected !== engine) {
+    return `${engine}（选中 ${selected}）`
+  }
+  return selected.length > 0 ? selected : engine.length > 0 ? engine : '未知'
+})
+const uiaDetailText = computed(() => {
+  const capability = uiaStatus.value
+  const detail = (capability?.detail ?? status.value?.sources.uia.detail ?? '').trim()
+  if (detail.length > 0) return detail
+  if (capability === null) return '采集端未提供 UIA 状态'
+  return capability.available ? '运行正常' : '采集端未提供原因'
+})
+const uiaLastText = computed(() => {
+  const last = uiaStatus.value?.last
+  if (last === undefined) return '暂无'
+  const parts = [last.app.length > 0 ? last.app : '未知应用']
+  parts.push(`${formatCount(last.elements)} 元素`)
+  parts.push(`${formatCount(last.chars)} 字符`)
+  parts.push(`${formatCount(last.elapsedMs)} ms`)
+  if (last.title.length > 0) parts.push(last.title)
+  if (last.detail.length > 0) parts.push(last.detail)
+  else if (last.error.length > 0) parts.push(`错误：${last.error}`)
+  return parts.join(' · ')
+})
+
+const UIA_TEST_NODE_LIMIT = 20
+const uiaTestNodes = computed(() =>
+  (uiaTest.value?.nodes ?? []).slice(0, UIA_TEST_NODE_LIMIT),
+)
+const uiaTestView = computed(() => {
+  const snapshot = uiaTest.value
+  if (snapshot === null) return null
+  return {
+    app: snapshot.app.length > 0 ? snapshot.app : '未知',
+    title: snapshot.title.length > 0 ? snapshot.title : '无窗口标题',
+    url: snapshot.url.length > 0 ? snapshot.url : '—',
+    elements: formatCount(snapshot.elements),
+    chars: formatCount(snapshot.chars),
+    elapsedMs: formatCount(snapshot.elapsedMs),
+    error: snapshot.error.length > 0 ? snapshot.error : '无',
+  }
+})
 
 const screenDisabled = computed(() => status.value?.sources.screen.enabled === false)
 const ocrDisabled = computed(() => status.value?.sources.ocr.enabled === false)
@@ -300,7 +423,8 @@ function timestampOf(ts: string): number {
   return Number.isNaN(value) ? 0 : value
 }
 
-function reasonFor(key: PreviewSourceKey): string {  const current = status.value
+function reasonFor(key: PreviewSourceKey): string {
+  const current = status.value
   if (current === null) return ''
   const source = current.sources[key]
   if (source.available) return ''
@@ -344,6 +468,88 @@ function frameOcrSummary(frame: PreviewFrame): string {
   return `${formatCount(frame.ocr.chars)} 字 · ${formatCount(frame.ocr.ms)} ms`
 }
 
+const TRIGGER_LABELS: Readonly<Record<string, string>> = {
+  app_switch: '应用切换',
+  window_focus: '窗口焦点',
+  clipboard: '剪贴板',
+  typing_pause: '输入停顿',
+  visual_change: '画面变化',
+  idle: '空闲兜底',
+  manual: '手动',
+}
+
+const TEXT_SOURCE_LABELS: Readonly<Record<string, string>> = {
+  uia: '可访问性树',
+  ocr: 'OCR',
+  hybrid: '混合',
+  none: '无',
+}
+
+function triggerLabel(trigger?: string): string {
+  const key = typeof trigger === 'string' ? trigger : ''
+  return TRIGGER_LABELS[key] ?? (key.length > 0 ? key : '未知')
+}
+
+function textSourceLabel(source?: string): string {
+  const key = typeof source === 'string' ? source : ''
+  return TEXT_SOURCE_LABELS[key] ?? (key.length > 0 ? key : '未知')
+}
+
+function ocrEngineLabel(engine: PreviewOcrEngine): string {
+  const label = engine.label.length > 0 ? engine.label : engine.id
+  if (engine.available) return label
+  const reason = engine.detail.trim().length > 0 ? engine.detail.trim() : '原因未知'
+  return `${label}（不可用：${reason}）`
+}
+
+function formatRect(rect: PreviewElementRect | null): string {
+  if (rect === null) return '—'
+  return `[${rect[0]}, ${rect[1]}, ${rect[2]}, ${rect[3]}]`
+}
+
+function frameText(frame: PreviewFrame): string {
+  return frame.text ?? ''
+}
+
+function frameTextChars(frame: PreviewFrame): number {
+  if (typeof frame.textChars === 'number' && Number.isFinite(frame.textChars)) {
+    return frame.textChars
+  }
+  return frameText(frame).length
+}
+
+function frameElements(frame: PreviewFrame): PreviewUiaNode[] {
+  return (frame.elementsPreview ?? []).slice(0, 40)
+}
+
+function frameElementCount(frame: PreviewFrame): number {
+  const uia = frame.uia
+  if (uia !== null && uia !== undefined) return uia.elements
+  return (frame.elementsPreview ?? []).length
+}
+
+function frameTriggerDetail(frame: PreviewFrame): string {
+  return frame.triggerDetail ?? ''
+}
+
+function frameDedupedHits(frame: PreviewFrame): number {
+  if (typeof frame.dedupedHits === 'number' && Number.isFinite(frame.dedupedHits)) {
+    return frame.dedupedHits
+  }
+  return 0
+}
+
+/** UIA 测试结果里的节点按“角色 | 名称 | 矩形 | 深度”逐行拼成纯文本。 */
+function uiaNodeLines(nodes: readonly PreviewUiaNode[]): string {
+  const header = '角色 | 名称 | 矩形 | 深度'
+  const rows = nodes.map((node, index) => {
+    const role = node.role.length > 0 ? node.role : '—'
+    const name = node.name.length > 0 ? truncateText(node.name, 120) : '—'
+    return `${index + 1}. ${role} | ${name} | ${formatRect(node.rect)} | ${node.depth}`
+  })
+  return [header, ...rows].join('\n')
+}
+
 function bucketHeight(bucket: PreviewActivityBucket): string {
   const seconds = Number.isFinite(bucket.activeSeconds) ? bucket.activeSeconds : 0
   return `${Math.max(4, Math.min(100, (seconds / 60) * 100))}%`
@@ -361,6 +567,27 @@ async function saveConfig(): Promise<void> {
   dirty.value = false
   saveTone.value = 'success'
   saveMessage.value = '采集设置已保存，状态已刷新。'
+}
+
+/** OCR 引擎切换立即保存（只下发 ocrEngine，不动其他表单字段）。 */
+async function onOcrEngineChange(event: Event): Promise<void> {
+  ocrEngineMessage.value = ''
+  if (status.value === null) return
+  const target = event.target
+  const engine =
+    target instanceof HTMLSelectElement && target.value.length > 0 ? target.value : form.ocrEngine
+  const result = await preview.saveConfig({ ocrEngine: engine as PreviewOcrEngineId })
+  if (!result.ok) {
+    ocrEngineTone.value = 'danger'
+    ocrEngineMessage.value = result.error
+    return
+  }
+  ocrEngineTone.value = 'success'
+  ocrEngineMessage.value = 'OCR 引擎设置已保存，状态已刷新。'
+}
+
+function testUia(): void {
+  void preview.testUia()
 }
 
 async function openLightbox(frame: PreviewFrame): Promise<void> {
@@ -409,7 +636,7 @@ function refreshNow(): void {
       <div>
         <strong>仅本机，不上传</strong>
         <p>
-          屏幕帧、OCR 文本、应用时长、剪贴板与活跃度只保存在本机内存，不上传服务器，也不写入磁盘。
+          屏幕帧、UI Automation 结构化文本、OCR 文本、应用时长、剪贴板与活跃度只保存在本机内存，不上传服务器，也不写入磁盘。
         </p>
       </div>
     </div>
@@ -446,7 +673,7 @@ function refreshNow(): void {
       </div>
 
       <div class="field preview-interval">
-        <label class="field__label" for="preview-interval">采集间隔</label>
+        <label class="field__label" for="preview-interval">{{ intervalLabel }}</label>
         <div class="input-suffix">
           <input
             id="preview-interval"
@@ -465,7 +692,50 @@ function refreshNow(): void {
           <span>秒</span>
         </div>
         <p v-if="intervalError" class="field__error">{{ intervalError }}</p>
-        <p v-else class="field__hint">范围 5-600 秒，默认 20 秒。</p>
+        <p v-else class="field__hint">
+          范围 5-600 秒，默认 20 秒；事件模式下是无任何触发时的兜底间隔。
+        </p>
+      </div>
+
+      <div class="field preview-min-interval">
+        <label class="field__label" for="preview-min-interval">最小间隔</label>
+        <div class="input-suffix">
+          <input
+            id="preview-min-interval"
+            v-model.number="form.minIntervalSeconds"
+            class="input mono"
+            type="number"
+            min="1"
+            max="60"
+            step="1"
+            data-test="preview-min-interval"
+            :class="{ 'input--invalid': minIntervalError.length > 0 }"
+            :aria-invalid="minIntervalError.length > 0"
+            :disabled="status === null"
+            @input="markDirty"
+          />
+          <span>秒</span>
+        </div>
+        <p v-if="minIntervalError" class="field__error">{{ minIntervalError }}</p>
+        <p v-else class="field__hint">
+          软触发去抖窗口，范围 1-60 秒（默认 3 秒）；应用切换等硬触发不受限。
+        </p>
+      </div>
+
+      <div class="field preview-capture-mode">
+        <label class="field__label" for="preview-capture-mode">采集模式</label>
+        <select
+          id="preview-capture-mode"
+          v-model="form.captureMode"
+          class="input"
+          data-test="preview-capture-mode"
+          :disabled="status === null"
+          @change="markDirty"
+        >
+          <option value="event">事件驱动（触发时采集）</option>
+          <option value="interval">固定间隔</option>
+        </select>
+        <p class="field__hint">事件驱动按应用切换、窗口焦点等触发；固定间隔按上面的间隔轮询。</p>
       </div>
 
       <div class="preview-source-toggles">
@@ -626,12 +896,217 @@ function refreshNow(): void {
           <dd class="mono">{{ latestFrame.width }} × {{ latestFrame.height }}</dd>
           <dt>OCR</dt>
           <dd>{{ frameOcrSummary(latestFrame) }}</dd>
+          <dt>触发</dt>
+          <dd class="preview-frame__badges">
+            <span class="badge badge--accent" data-test="preview-frame-trigger">
+              {{ triggerLabel(latestFrame.trigger) }}
+            </span>
+            <span
+              v-if="frameTriggerDetail(latestFrame).length > 0"
+              class="preview-frame__trigger-detail"
+            >
+              {{ frameTriggerDetail(latestFrame) }}
+            </span>
+          </dd>
+          <dt>文本来源</dt>
+          <dd class="preview-frame__badges">
+            <span class="badge badge--accent" data-test="preview-frame-text-source">
+              {{ textSourceLabel(latestFrame.textSource) }}
+            </span>
+            <span
+              v-if="latestFrame.aligned === false"
+              class="badge badge--warn"
+              data-test="preview-frame-aligned-warning"
+            >
+              焦点已变，文本已丢弃
+            </span>
+            <span
+              v-if="frameDedupedHits(latestFrame) > 0"
+              class="badge badge--warn"
+              data-test="preview-frame-deduped"
+            >
+              合并 {{ formatCount(frameDedupedHits(latestFrame)) }} 次
+            </span>
+          </dd>
+          <dt>元素</dt>
+          <dd data-test="preview-frame-elements">
+            {{ formatCount(frameElementCount(latestFrame)) }} 个
+          </dd>
+          <dt>字符</dt>
+          <dd data-test="preview-frame-text-chars">
+            {{ formatCount(frameTextChars(latestFrame)) }} 字
+          </dd>
         </dl>
+
+        <details class="preview-frame__details" data-test="preview-frame-details">
+          <summary>展开结构化文本与元素表</summary>
+
+          <div class="preview-frame__details-body">
+            <h4 class="preview-subhead">结构化文本</h4>
+            <p
+              v-if="frameText(latestFrame).length > 0"
+              class="preview-frame__text"
+              data-test="preview-frame-text"
+            >
+              {{ truncateText(frameText(latestFrame), 4000) }}
+            </p>
+            <p v-else class="preview-empty" data-test="preview-frame-text-empty">
+              <ListTree :size="14" :stroke-width="2" aria-hidden="true" />
+              该帧没有结构化文本
+            </p>
+
+            <h4 class="preview-subhead">
+              元素表（{{ formatCount(frameElements(latestFrame).length) }} 行，最多 40 行）
+            </h4>
+            <table
+              v-if="frameElements(latestFrame).length > 0"
+              class="preview-elements"
+              data-test="preview-frame-elements-table"
+            >
+              <thead>
+                <tr>
+                  <th scope="col">角色</th>
+                  <th scope="col">名称</th>
+                  <th scope="col">矩形</th>
+                  <th scope="col">深度</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="(node, index) in frameElements(latestFrame)"
+                  :key="`${latestFrame.id}-${index}`"
+                >
+                  <td>{{ node.role.length > 0 ? node.role : '—' }}</td>
+                  <td class="preview-elements__name">
+                    {{ node.name.length > 0 ? truncateText(node.name, 120) : '—' }}
+                  </td>
+                  <td class="mono">{{ formatRect(node.rect) }}</td>
+                  <td class="mono">{{ node.depth }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <p v-else class="preview-empty" data-test="preview-frame-elements-empty">
+              <ListTree :size="14" :stroke-width="2" aria-hidden="true" />
+              该帧没有元素数据
+            </p>
+          </div>
+        </details>
       </div>
       <p v-else class="preview-empty" data-test="preview-frame-empty">
         <ImageOff :size="14" :stroke-width="2" aria-hidden="true" />
         {{ screenDisabled ? '屏幕帧采集已关闭' : '等待采集…' }}
       </p>
+    </section>
+
+    <section class="card preview-card" data-test="preview-uia">
+      <header class="preview-card__head">
+        <h3 class="preview-card__title">
+          <Accessibility :size="14" :stroke-width="2" aria-hidden="true" />
+          UI Automation
+        </h3>
+        <p class="preview-card__desc">
+          读取前台窗口的可访问性树，只在本机内存使用；可手动读取一次做诊断。
+        </p>
+      </header>
+
+      <p v-if="status === null" class="preview-empty" data-test="preview-uia-status-empty">
+        <Accessibility :size="14" :stroke-width="2" aria-hidden="true" />
+        {{ loading ? '正在读取 UIA 状态…' : '暂无 UIA 状态' }}
+      </p>
+      <template v-else>
+        <dl class="kv preview-uia__meta" data-test="preview-uia-status">
+          <dt>状态</dt>
+          <dd class="preview-frame__badges">
+            <span
+              class="badge"
+              :class="{
+                'badge--ok': uiaBadgeTone === 'ok',
+                'badge--danger': uiaBadgeTone === 'danger',
+              }"
+              data-test="preview-uia-available"
+            >
+              {{ uiaBadgeText }}
+            </span>
+            <span class="mono preview-uia__engine" data-test="preview-uia-engine">
+              引擎：{{ uiaEngineText }}
+            </span>
+          </dd>
+          <dt>原因</dt>
+          <dd class="preview-uia__detail" data-test="preview-uia-detail">{{ uiaDetailText }}</dd>
+          <dt>最近探测</dt>
+          <dd class="preview-uia__last" data-test="preview-uia-last">{{ uiaLastText }}</dd>
+        </dl>
+
+        <div class="preview-uia__actions">
+          <button
+            type="button"
+            class="btn btn--sm"
+            data-test="preview-uia-test"
+            :disabled="testingUia"
+            @click="testUia"
+          >
+            <LoaderCircle v-if="testingUia" class="spinner" :size="14" :stroke-width="2" />
+            {{ testingUia ? '读取中…' : '测试读取 UIA' }}
+          </button>
+          <span class="preview-uia__hint">首次读取可能需要 1-8 秒。</span>
+        </div>
+
+        <p v-if="testingUia" class="preview-empty" data-test="preview-uia-test-loading">
+          <LoaderCircle class="spinner" :size="14" :stroke-width="2" aria-hidden="true" />
+          正在读取前台窗口的 UIA 树…
+        </p>
+        <div
+          v-else-if="uiaTestError"
+          class="notice notice--danger"
+          role="status"
+          data-test="preview-uia-test-error"
+        >
+          <CircleAlert :size="15" :stroke-width="2" aria-hidden="true" />
+          <div>
+            <strong>UIA 读取失败</strong>
+            {{ uiaTestError }}
+          </div>
+        </div>
+        <div
+          v-else-if="uiaTest !== null"
+          class="preview-uia__result"
+          role="status"
+          data-test="preview-uia-test-result"
+        >
+          <dl class="kv preview-uia__result-meta">
+            <dt>应用</dt>
+            <dd data-test="preview-uia-test-app">{{ uiaTestView?.app ?? '未知' }}</dd>
+            <dt>窗口标题</dt>
+            <dd class="preview-uia__result-title">{{ uiaTestView?.title ?? '无窗口标题' }}</dd>
+            <dt>网址</dt>
+            <dd class="mono">{{ uiaTestView?.url ?? '—' }}</dd>
+            <dt>元素</dt>
+            <dd>{{ uiaTestView?.elements ?? '0' }}</dd>
+            <dt>字符</dt>
+            <dd>{{ uiaTestView?.chars ?? '0' }}</dd>
+            <dt>耗时</dt>
+            <dd class="mono">{{ uiaTestView?.elapsedMs ?? '0' }} ms</dd>
+            <dt>错误</dt>
+            <dd class="preview-uia__result-error" data-test="preview-uia-test-error-field">
+              {{ uiaTestView?.error ?? '无' }}
+            </dd>
+          </dl>
+          <h4 class="preview-subhead">前 {{ uiaTestNodes.length }} 个节点</h4>
+          <pre
+            v-if="uiaTestNodes.length > 0"
+            class="preview-uia__nodes"
+            data-test="preview-uia-test-nodes"
+          >{{ uiaNodeLines(uiaTestNodes) }}</pre>
+          <p v-else class="preview-empty" data-test="preview-uia-test-nodes-empty">
+            <ListTree :size="14" :stroke-width="2" aria-hidden="true" />
+            未返回元素节点
+          </p>
+        </div>
+        <p v-else class="preview-empty" data-test="preview-uia-test-idle">
+          <Accessibility :size="14" :stroke-width="2" aria-hidden="true" />
+          尚未测试，点击“测试读取 UIA”读取一次前台窗口。
+        </p>
+      </template>
     </section>
 
     <section class="card preview-card" data-test="preview-ocr">
@@ -641,9 +1116,39 @@ function refreshNow(): void {
           OCR 文本
         </h3>
         <p class="preview-card__desc">
-          最近 6 条，折叠显示。引擎：{{ ocrEngine.length > 0 ? ocrEngine : '未知' }}
+          最近 6 条，折叠显示。实际生效引擎：
+          {{ ocrActiveEngine.length > 0 ? ocrActiveEngine : '未知' }}
         </p>
       </header>
+
+      <div class="field preview-ocr-engine">
+        <label class="field__label" for="preview-ocr-engine">OCR 引擎</label>
+        <select
+          id="preview-ocr-engine"
+          v-model="form.ocrEngine"
+          class="input"
+          data-test="preview-ocr-engine"
+          :disabled="status === null || saving"
+          @change="onOcrEngineChange"
+        >
+          <option v-for="engine in ocrEngines" :key="engine.id" :value="engine.id">
+            {{ ocrEngineLabel(engine) }}
+          </option>
+          <option v-if="ocrEngines.length === 0" value="auto">
+            未知（采集端未提供 OCR 引擎列表）
+          </option>
+        </select>
+        <p class="field__hint">不可用的引擎会标注原因；选择后立即保存并刷新状态。</p>
+        <p
+          v-if="ocrEngineMessage.length > 0"
+          class="preview-save-message"
+          :data-tone="ocrEngineTone"
+          data-test="preview-ocr-engine-message"
+          role="status"
+        >
+          {{ ocrEngineMessage }}
+        </p>
+      </div>
 
       <div v-if="ocrUnavailable.length > 0" class="notice notice--warning" role="status" data-test="preview-ocr-unavailable">
         <CircleAlert :size="15" :stroke-width="2" aria-hidden="true" />
@@ -957,6 +1462,18 @@ function refreshNow(): void {
   max-width: 220px;
 }
 
+.preview-min-interval {
+  max-width: 220px;
+}
+
+.preview-capture-mode {
+  max-width: 320px;
+}
+
+.preview-ocr-engine {
+  max-width: 460px;
+}
+
 .preview-config__actions {
   display: flex;
   flex-wrap: wrap;
@@ -1106,6 +1623,158 @@ function refreshNow(): void {
 }
 
 .preview-frame__title {
+  overflow-wrap: anywhere;
+}
+
+.preview-frame__badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px var(--space-2);
+}
+
+.preview-frame__trigger-detail {
+  color: var(--text-faint);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
+.preview-frame__details {
+  flex: 1 0 100%;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+}
+
+.preview-frame__details summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px var(--space-2);
+  padding: 8px 10px;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  list-style: none;
+  cursor: pointer;
+}
+
+.preview-frame__details summary::-webkit-details-marker {
+  display: none;
+}
+
+.preview-frame__details[open] summary {
+  border-bottom: 1px solid var(--border);
+  color: var(--ink);
+}
+
+.preview-frame__details-body {
+  padding: 0 10px 10px;
+}
+
+.preview-frame__text {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-sm);
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.preview-elements {
+  width: 100%;
+  margin: 0;
+  border-collapse: collapse;
+  font-size: var(--text-xs);
+}
+
+.preview-elements th,
+.preview-elements td {
+  padding: 5px 8px;
+  border-top: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.preview-elements thead th {
+  border-top: 0;
+  color: var(--text-faint);
+  font-weight: 600;
+}
+
+.preview-elements td {
+  color: var(--text-muted);
+}
+
+.preview-elements__name {
+  max-width: 320px;
+  overflow-wrap: anywhere;
+}
+
+.preview-uia__meta {
+  grid-template-columns: 76px minmax(0, 1fr);
+}
+
+.preview-uia__engine {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.preview-uia__detail,
+.preview-uia__last {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.preview-uia__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+.preview-uia__hint {
+  color: var(--text-faint);
+  font-size: var(--text-xs);
+}
+
+.preview-uia__result {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+}
+
+.preview-uia__result-meta {
+  grid-template-columns: 76px minmax(0, 1fr);
+}
+
+.preview-uia__result-title {
+  overflow-wrap: anywhere;
+}
+
+.preview-uia__result-error {
+  color: var(--danger-ink);
+  overflow-wrap: anywhere;
+}
+
+.preview-uia__nodes {
+  margin: 0;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--inset);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 

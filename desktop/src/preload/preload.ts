@@ -24,6 +24,7 @@ import type {
   PreviewFrameImage,
   PreviewFrames,
   PreviewStatus,
+  PreviewUiaSnapshot,
   SensorConfigPatch,
   SensorConfigView,
   SensorLoginTestResult,
@@ -142,6 +143,9 @@ const api: DesktopApi = {
     return minutes === undefined
       ? invoke<PreviewActivity>(IPC.PREVIEW_ACTIVITY_GET)
       : invoke<PreviewActivity>(IPC.PREVIEW_ACTIVITY_GET, minutes)
+  },
+  testPreviewUia(): Promise<IpcResult<PreviewUiaSnapshot>> {
+    return invoke<PreviewUiaSnapshot>(IPC.PREVIEW_UIA_TEST)
   },
   openLogs(): Promise<IpcResult<void>> {
     return invoke<void>(IPC.LOGS_OPEN)

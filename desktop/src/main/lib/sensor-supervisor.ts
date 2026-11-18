@@ -11,6 +11,7 @@ import type {
   PreviewFrameImage,
   PreviewFrames,
   PreviewStatus,
+  PreviewUiaSnapshot,
   SensorConfigPatch,
   SensorConfigView,
   SensorLoginTestResult,
@@ -49,6 +50,7 @@ import {
   mapPreviewFrameImage,
   mapPreviewFrames,
   mapPreviewStatus,
+  mapPreviewUia,
   toPreviewConfigPatch,
 } from './sensor-preview'
 import { SensorRpcClient, SensorRpcError } from './sensor-rpc'
@@ -97,6 +99,8 @@ const AUTH_TOKEN_TIMEOUT_MS = 5000
 const TEST_LOGIN_TIMEOUT_MS = 25000
 const PREVIEW_REQUEST_TIMEOUT_MS = 8000
 const PREVIEW_IMAGE_TIMEOUT_MS = 16000
+// UIA 树遍历可能要 1-8 秒（首次还要初始化 COM），给足超时预算避免误判超时。
+export const PREVIEW_UIA_TIMEOUT_MS = 20000
 const DEFAULT_PREVIEW_FRAMES_LIMIT = 10
 const DEFAULT_PREVIEW_APPS_LIMIT = 10
 const DEFAULT_PREVIEW_CLIPBOARD_LIMIT = 20
@@ -830,6 +834,12 @@ export class SensorSupervisor {
     minutes = DEFAULT_PREVIEW_ACTIVITY_MINUTES,
   ): Promise<PreviewActivity> {
     return mapPreviewActivity(await this.requestPreview('preview.activity', { minutes }))
+  }
+
+  /** 读一次当前前台窗口的可访问性树（人工诊断，不改动引擎存储）。 */
+  async testPreviewUia(): Promise<PreviewUiaSnapshot> {
+    const body = await this.requestPreview('preview.uia.test', {}, PREVIEW_UIA_TIMEOUT_MS)
+    return mapPreviewUia(body)
   }
 
   private async requestPreview(

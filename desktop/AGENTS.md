@@ -67,7 +67,10 @@ npm run dist:win
 - 提交时只 `git add` 明确路径，禁止 `git add -A`。
 - 重置所有参数只允许从设置视图发起，必须二次确认（第二步输入 `重置`），且不得删除运行日志。
 - 数据预览（零上传）：`src/main/lib/sensor-preview.ts` 只做字段映射，预览数据只经 IPC 交给设置视图；不得写入磁盘、不得进入上报队列、不得新增本机端口。渲染层必须用文本插值，禁止 `v-html`。
-- 预览 IPC 一律走 `register()`（sender-guard），不得裸 `ipcMain.handle`；新增/修改通道要同步 `src/shared/ipc.ts`、`src/preload/preload.ts` 与 `tests/main/scaffold.test.ts`。
+- 预览 IPC 一律走 `register()`（sender-guard），不得裸 `ipcMain.handle`；新增/修改通道要同步 `src/shared/ipc.ts`、`src/preload/preload.ts`、`src/shared/validation.ts`（patch 白名单）与 `tests/main/scaffold.test.ts`。
+- 预览数据源与字段以 `pc-sensor/README.md` 的「本地数据预览」为准：引擎侧 `snake_case`、桌面侧 `camelCase`，映射器必须容忍缺字段（旧引擎/旧配置不能崩）。新增数据源键（如 `uia`）要同时改 service 白名单、`PreviewSourceKey` 类型、映射器与界面开关。
+- UIA 手动测试走 `axeuh:preview:uia-test`（RPC `preview.uia.test`）：读树可能要 1-8 秒，IPC 调用必须给它足够超时，不能按普通预览请求的短超时直接判失败；返回 `ok=false` 是「引擎可用但读不到树」，界面要显示中文原因而不是报 IPC 错误。
+- OCR 引擎下拉的选项来自引擎 `preview.status` 的 `ocr.engines`（含每项可用性与原因），不要在前端硬编码引擎清单；保存只传 `ocrEngine`。
 
 ## 验证
 

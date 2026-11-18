@@ -34,8 +34,20 @@ const DEFAULT_CONFIG = {
 let config = { ...DEFAULT_CONFIG }
 let stopped = false
 let previewEnabled = true
+let previewCaptureMode = 'event'
 let previewIntervalSeconds = 20
-let previewSources = { screen: true, ocr: true, apps: true, clipboard: false, activity: true }
+let previewMinIntervalSeconds = 3
+let previewOcrEngine = 'auto'
+let previewOcrLang = ''
+let previewOcrScale = 0
+let previewSources = {
+  screen: true,
+  ocr: true,
+  uia: true,
+  apps: true,
+  clipboard: false,
+  activity: true,
+}
 let buffer = ''
 
 function ensureStateDir() {
@@ -53,7 +65,12 @@ function writeState() {
         config: { ...config, backend_token: '******' },
         preview: {
           enabled: previewEnabled,
+          capture_mode: previewCaptureMode,
           interval_seconds: previewIntervalSeconds,
+          min_interval_seconds: previewMinIntervalSeconds,
+          ocr_engine: previewOcrEngine,
+          ocr_lang: previewOcrLang,
+          ocr_scale: previewOcrScale,
           sources: previewSources,
         },
       }),
@@ -129,12 +146,25 @@ function previewStatus() {
   return {
     ok: true,
     enabled: previewEnabled,
+    capture_mode: previewCaptureMode,
     interval_seconds: previewIntervalSeconds,
+    min_interval_seconds: previewMinIntervalSeconds,
     platform: process.platform,
     privacy: '所有预览数据仅保存在本机内存，不上传服务器',
     sources: {
       screen: { enabled: previewSources.screen, available: true, engine: 'mss', detail: '' },
-      ocr: { enabled: previewSources.ocr, available: true, engine: 'winsdk', detail: '' },
+      ocr: {
+        enabled: previewSources.ocr,
+        available: previewOcrEngine !== 'off',
+        engine: previewOcrEngine === 'auto' ? 'winsdk' : previewOcrEngine,
+        detail: previewOcrEngine === 'off' ? 'OCR 已关闭' : '',
+      },
+      uia: {
+        enabled: previewSources.uia,
+        available: true,
+        engine: 'uiautomation',
+        detail: previewSources.uia ? '' : '已关闭',
+      },
       apps: { enabled: previewSources.apps, available: true, detail: '' },
       clipboard: {
         enabled: previewSources.clipboard,
@@ -142,6 +172,52 @@ function previewStatus() {
         detail: previewSources.clipboard ? '' : '未开启',
       },
       activity: { enabled: previewSources.activity, available: true, detail: '' },
+    },
+    ocr: {
+      selected: previewOcrEngine,
+      engine: previewOcrEngine === 'auto' ? 'winsdk' : previewOcrEngine,
+      available: previewOcrEngine !== 'off',
+      detail: previewOcrEngine === 'off' ? 'OCR 已关闭' : '',
+      engines: [
+        { id: 'auto', label: '自动（优先系统 OCR）', available: true, detail: '', lang: '' },
+        {
+          id: 'winsdk',
+          label: 'Windows 系统 OCR',
+          available: true,
+          detail: '',
+          lang: 'zh-Hans-CN',
+        },
+        {
+          id: 'tesseract',
+          label: 'Tesseract',
+          available: false,
+          detail: '假引擎未安装 tesseract 命令',
+          lang: '',
+        },
+        {
+          id: 'rapidocr',
+          label: 'RapidOCR（离线 PP-OCR，更准但更慢）',
+          available: false,
+          detail: '假引擎未安装 rapidocr_onnxruntime',
+          lang: '',
+        },
+        { id: 'off', label: '关闭 OCR', available: true, detail: '', lang: '' },
+      ],
+    },
+    uia: {
+      selected: 'uiautomation',
+      available: true,
+      detail: '',
+      last: {
+        app: 'chrome.exe',
+        title: 'Fixture 浏览器窗口',
+        url: 'https://example.test',
+        elements: 128,
+        chars: 900,
+        elapsed_ms: 45,
+        error: '',
+        detail: '',
+      },
     },
     counters: {
       frames: 2,
@@ -165,6 +241,34 @@ const FRAMES = [
     change_ratio: 0.32,
     process: 'chrome.exe',
     title: 'Fixture 浏览器窗口',
+    trigger: 'visual_change',
+    trigger_detail: 'chrome.exe → Code.exe',
+    text_source: 'uia',
+    text: '假引擎结构化文本：浏览器页面标题与按钮',
+    text_chars: 19,
+    text_hash: 'ab12cd34ef56',
+    aligned: true,
+    deduped_hits: 1,
+    uia: {
+      app: 'chrome.exe',
+      title: 'Fixture 浏览器窗口',
+      url: 'https://example.test',
+      elements: 128,
+      chars: 900,
+      truncated: false,
+      elapsed_ms: 45,
+      detail: '',
+    },
+    elements_preview: [
+      {
+        role: 'Document',
+        name: 'Fixture 浏览器窗口',
+        value: '',
+        rect: [0, 0, 1920, 1040],
+        depth: 0,
+      },
+      { role: 'Button', name: '提交', value: '', rect: [10, 20, 110, 60], depth: 2 },
+    ],
     ocr: {
       engine: 'winsdk',
       ms: 120,
@@ -183,6 +287,16 @@ const FRAMES = [
     change_ratio: 0.08,
     process: 'Code.exe',
     title: 'Kinship desktop',
+    trigger: 'idle',
+    trigger_detail: '',
+    text_source: 'none',
+    text: '',
+    text_chars: 0,
+    text_hash: '',
+    aligned: true,
+    deduped_hits: 0,
+    uia: null,
+    elements_preview: [],
     ocr: null,
   },
 ]
@@ -242,7 +356,14 @@ function handlePreviewConfigSet(id, params) {
   const patch = params?.patch
   if (typeof patch === 'object' && patch !== null && !Array.isArray(patch)) {
     if (typeof patch.enabled === 'boolean') previewEnabled = patch.enabled
+    if (typeof patch.capture_mode === 'string') previewCaptureMode = patch.capture_mode
     if (typeof patch.interval_seconds === 'number') previewIntervalSeconds = patch.interval_seconds
+    if (typeof patch.min_interval_seconds === 'number') {
+      previewMinIntervalSeconds = patch.min_interval_seconds
+    }
+    if (typeof patch.ocr_engine === 'string') previewOcrEngine = patch.ocr_engine
+    if (typeof patch.ocr_lang === 'string') previewOcrLang = patch.ocr_lang
+    if (typeof patch.ocr_scale === 'number') previewOcrScale = patch.ocr_scale
     if (typeof patch.sources === 'object' && patch.sources !== null && !Array.isArray(patch.sources)) {
       for (const [key, enabled] of Object.entries(patch.sources)) {
         if (typeof enabled === 'boolean' && key in previewSources) previewSources[key] = enabled
@@ -331,6 +452,39 @@ function handle(message) {
       return
     case 'preview.activity':
       respond(message.id, activityBody())
+      return
+    case 'preview.uia.test':
+      if (process.env.AXEUH_FAKE_SENSOR_UIA_FAIL === '1') {
+        respond(message.id, { ok: false, error: 'UIA 不可用', detail: '假引擎模拟读取失败' })
+        return
+      }
+      respond(message.id, {
+        ok: true,
+        snapshot: {
+          app: 'chrome.exe',
+          title: 'Fixture 浏览器窗口',
+          url: 'https://example.test',
+          hwnd: 132456,
+          window_rect: [0, 0, 1920, 1040],
+          elements: 128,
+          chars: 1843,
+          truncated: false,
+          elapsed_ms: 46,
+          text_hash: 'ab12cd34ef56',
+          error: '',
+          text: '假引擎结构化文本：浏览器页面标题与按钮',
+          nodes: [
+            {
+              role: 'Document',
+              name: 'Fixture 浏览器窗口',
+              value: '',
+              rect: [0, 0, 1920, 1040],
+              depth: 0,
+            },
+            { role: 'Button', name: '提交', value: '', rect: [10, 20, 110, 60], depth: 2 },
+          ],
+        },
+      })
       return
     case 'shutdown':
       stopped = true

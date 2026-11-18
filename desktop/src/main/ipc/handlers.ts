@@ -749,6 +749,11 @@ export function registerIpcHandlers(options: RegisterIpcHandlersOptions): void {
     data: await supervisor.getPreviewActivity(clampPreviewActivityMinutes(args[0])),
   }))
 
+  register(IPC.PREVIEW_UIA_TEST, async () => ({
+    ok: true,
+    data: await supervisor.testPreviewUia(),
+  }))
+
   register(IPC.LOGS_OPEN, async () => {
     const userData = controller.getUserDataDir()
     const targets = [join(userData, 'logs'), join(userData, 'pc-sensor')]

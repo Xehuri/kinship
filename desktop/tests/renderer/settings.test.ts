@@ -47,6 +47,7 @@ interface SettingsApiMock {
   getPreviewApps: ReturnType<typeof vi.fn>
   getPreviewClipboard: ReturnType<typeof vi.fn>
   getPreviewActivity: ReturnType<typeof vi.fn>
+  testPreviewUia: ReturnType<typeof vi.fn>
   restartSensor: ReturnType<typeof vi.fn>
   testSensorLogin: ReturnType<typeof vi.fn>
   openLogs: ReturnType<typeof vi.fn>
@@ -143,6 +144,24 @@ function makeSettingsApi(): SettingsApiMock {
     getPreviewActivity: vi.fn().mockResolvedValue({
       ok: true,
       data: makePreviewActivity(),
+    }),
+    testPreviewUia: vi.fn().mockResolvedValue({
+      ok: true,
+      data: {
+        app: 'chrome.exe',
+        title: '页面标题',
+        url: '',
+        hwnd: 1,
+        windowRect: null,
+        elements: 2,
+        chars: 20,
+        truncated: false,
+        elapsedMs: 5,
+        textHash: '',
+        error: '',
+        text: '',
+        nodes: [],
+      },
     }),
     restartSensor: vi.fn().mockResolvedValue({ ok: true, data: makeSensorStatus() }),
     testSensorLogin: vi.fn().mockResolvedValue({

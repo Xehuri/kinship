@@ -18,6 +18,7 @@ import type {
   PreviewFrameImage,
   PreviewFrames,
   PreviewStatus,
+  PreviewUiaSnapshot,
   SensorConfigPatch,
   SensorConfigView,
   SensorLoginTestResult,
@@ -158,6 +159,8 @@ export function useDesktopApi(): DesktopBridge {
       invoke(api?.getPreviewClipboard?.bind(api, limit)),
     getPreviewActivity: (minutes?: number): Promise<IpcResult<PreviewActivity>> =>
       invoke(api?.getPreviewActivity?.bind(api, minutes)),
+    testPreviewUia: (): Promise<IpcResult<PreviewUiaSnapshot>> =>
+      invoke(api?.testPreviewUia?.bind(api)),
     openLogs: (): Promise<IpcResult<void>> => invoke(api?.openLogs?.bind(api)),
     readLogs: (lines?: number): Promise<IpcResult<LogsReadResult>> =>
       invoke(api?.readLogs?.bind(api, lines)),

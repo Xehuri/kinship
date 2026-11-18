@@ -52,6 +52,21 @@ function readConfigPatches(requests: readonly SensorRpcRequest[]): Record<string
   return patches
 }
 
+function readPreviewPatches(
+  requests: readonly SensorRpcRequest[],
+): Record<string, unknown>[] {
+  const patches: Record<string, unknown>[] = []
+  for (const request of requests) {
+    if (request.method !== 'preview.config.set') continue
+    const params = request.params
+    if (typeof params !== 'object' || params === null) continue
+    const patch = (params as Record<string, unknown>)['patch']
+    if (typeof patch !== 'object' || patch === null || Array.isArray(patch)) continue
+    patches.push(patch as Record<string, unknown>)
+  }
+  return patches
+}
+
 async function waitForSensorStatus(settings: SettingsPage): Promise<void> {
   const deadline = Date.now() + 20_000
   while (Date.now() < deadline) {
@@ -284,6 +299,21 @@ test('preview IPC returns camelCase engine data over stdio', async () => {
     })
     expect(status.data.sources.clipboard.enabled).toBe(false)
     expect(status.data.sources.screen.engine).toBe('mss')
+    expect(status.data.sources.uia).toMatchObject({
+      enabled: true,
+      available: true,
+      engine: 'uiautomation',
+    })
+    expect(status.data.captureMode).toBe('event')
+    expect(status.data.minIntervalSeconds).toBe(3)
+    expect(status.data.ocr.selected).toBe('auto')
+    expect(status.data.ocr.engine).toBe('winsdk')
+    expect(status.data.ocr.engines).toHaveLength(5)
+    expect(status.data.uia).toMatchObject({
+      selected: 'uiautomation',
+      available: true,
+      last: { app: 'chrome.exe', elements: 128 },
+    })
 
     const frames = await settings.evaluate(`window.axeuh.getPreviewFrames(5)`)
     expect(frames.ok).toBe(true)
@@ -292,9 +322,33 @@ test('preview IPC returns camelCase engine data over stdio', async () => {
       id: 'f1',
       process: 'chrome.exe',
       changeRatio: 0.32,
+      trigger: 'visual_change',
+      triggerDetail: 'chrome.exe → Code.exe',
+      textSource: 'uia',
+      aligned: true,
+      dedupedHits: 1,
+      textChars: 19,
     })
     expect(frames.data.frames[0].thumb.startsWith('data:image/jpeg;base64,')).toBe(true)
     expect(frames.data.frames[0].ocr.text).toContain('假引擎预览 OCR 文本')
+    expect(frames.data.frames[0].text).toContain('假引擎结构化文本')
+    expect(frames.data.frames[0].uia.elements).toBe(128)
+    expect(frames.data.frames[0].elementsPreview).toHaveLength(2)
+    expect(frames.data.frames[0].elementsPreview[1]).toMatchObject({
+      role: 'Button',
+      name: '提交',
+      rect: [10, 20, 110, 60],
+      depth: 2,
+    })
+
+    const uia = await settings.evaluate(`window.axeuh.testPreviewUia()`)
+    expect(uia).toMatchObject({
+      ok: true,
+      data: { app: 'chrome.exe', hwnd: 132456, elements: 128, chars: 1843, elapsedMs: 46 },
+    })
+    expect(uia.data.windowRect).toEqual([0, 0, 1920, 1040])
+    expect(uia.data.nodes).toHaveLength(2)
+    expect(uia.data.nodes[1]).toMatchObject({ role: 'Button', name: '提交', depth: 2 })
 
     const image = await settings.evaluate(`window.axeuh.getPreviewFrameImage('f1')`)
     expect(image).toMatchObject({ ok: true, data: { id: 'f1', mime: 'image/jpeg' } })
@@ -315,12 +369,16 @@ test('preview IPC returns camelCase engine data over stdio', async () => {
     expect(activity.data.minutes.length).toBe(2)
 
     const saved = await settings.evaluate(
-      `window.axeuh.savePreviewConfig({ enabled: false, intervalSeconds: 30, sources: { screen: false } })`,
+      `window.axeuh.savePreviewConfig({ enabled: false, captureMode: 'interval', intervalSeconds: 30, minIntervalSeconds: 5, ocrEngine: 'tesseract', sources: { screen: false, uia: false } })`,
     )
     expect(saved.ok).toBe(true)
     expect(saved.data.enabled).toBe(false)
     expect(saved.data.intervalSeconds).toBe(30)
+    expect(saved.data.minIntervalSeconds).toBe(5)
+    expect(saved.data.captureMode).toBe('interval')
     expect(saved.data.sources.screen.enabled).toBe(false)
+    expect(saved.data.sources.uia.enabled).toBe(false)
+    expect(saved.data.ocr.selected).toBe('tesseract')
 
     const patched = sensor.requests.find((request: SensorRpcRequest) => {
       if (request.method !== 'preview.config.set') return false
@@ -329,6 +387,15 @@ test('preview IPC returns camelCase engine data over stdio', async () => {
       return patch?.['interval_seconds'] === 30
     })
     expect(patched).toBeDefined()
+
+    const v2Patch = readPreviewPatches(sensor.requests as readonly SensorRpcRequest[]).find(
+      (patch) =>
+        patch['ocr_engine'] === 'tesseract' &&
+        patch['min_interval_seconds'] === 5 &&
+        patch['capture_mode'] === 'interval',
+    )
+    expect(v2Patch).toBeDefined()
+    expect((v2Patch?.['sources'] as Record<string, unknown>)['uia']).toBe(false)
   } finally {
     await desktop.close()
     await sensor.close()
@@ -368,6 +435,39 @@ test('settings render the data preview section', async () => {
       "document.querySelector('[data-test=\"preview-ocr-list\"]')?.textContent ?? ''",
     )
     expect(ocrText).toContain('假引擎预览 OCR 文本')
+
+    // 帧元信息：触发原因与文本来源徽标
+    await settings.waitForSelector('[data-test="preview-frame-trigger"]', 15_000)
+    const frameTrigger = await settings.evaluate(
+      "document.querySelector('[data-test=\"preview-frame-trigger\"]')?.textContent ?? ''",
+    )
+    expect(frameTrigger).toContain('画面变化')
+    const frameTextSource = await settings.evaluate(
+      "document.querySelector('[data-test=\"preview-frame-text-source\"]')?.textContent ?? ''",
+    )
+    expect(frameTextSource).toContain('可访问性树')
+
+    // OCR 引擎下拉：不可用引擎带原因，切换后立即保存
+    await settings.waitForSelector('[data-test="preview-ocr-engine"]')
+    const engineOptions = await settings.evaluate(
+      `Array.from(document.querySelectorAll('[data-test="preview-ocr-engine"] option')).map((option) => option.textContent ?? '')`,
+    )
+    expect(engineOptions).toContain('Tesseract（不可用：假引擎未安装 tesseract 命令）')
+
+    await settings.select('[data-test="preview-ocr-engine"]', 'tesseract')
+    await settings.waitForText('OCR 引擎设置已保存', 15_000)
+    const enginePatches = readPreviewPatches(sensor.requests as readonly SensorRpcRequest[])
+    expect(enginePatches.some((patch) => patch['ocr_engine'] === 'tesseract')).toBe(true)
+
+    // UIA 一键测试：点击后出现纯文本诊断结果
+    await settings.click('[data-test="preview-uia-test"]')
+    await settings.waitForSelector('[data-test="preview-uia-test-result"]', 15_000)
+    const uiaResult = await settings.evaluate(
+      "document.querySelector('[data-test=\"preview-uia-test-result\"]')?.textContent ?? ''",
+    )
+    expect(uiaResult).toContain('chrome.exe')
+    expect(uiaResult).toContain('128')
+    expect(uiaResult).toContain('Document')
 
     mkdirSync(ARTIFACTS_DIR, { recursive: true })
     await settings.screenshot(join(ARTIFACTS_DIR, `settings-preview-${Date.now()}.png`))

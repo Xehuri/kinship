@@ -7,7 +7,11 @@ import { PassThrough } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { readJsonFile } from '../../src/main/lib/atomic-json'
 import type { SensorPaths } from '../../src/main/lib/sensor-paths'
-import { SensorRuntimeMissingError, SensorSupervisor } from '../../src/main/lib/sensor-supervisor'
+import {
+  PREVIEW_UIA_TIMEOUT_MS,
+  SensorRuntimeMissingError,
+  SensorSupervisor,
+} from '../../src/main/lib/sensor-supervisor'
 import type {
   SensorSupervisorLogger,
   SensorSupervisorOptions,
@@ -30,20 +34,56 @@ interface FakeEngineOptions {
   readonly testLogin?: Record<string, unknown>
   /** 默认 true；false 模拟引擎忽略 shutdown */
   readonly respondShutdown?: boolean
+  /** true 时 preview.uia.test 返回引擎级失败（ok:false + 中文原因） */
+  readonly uiaTestError?: boolean
 }
 
 const ENGINE_PREVIEW_STATUS: Record<string, unknown> = {
   ok: true,
   enabled: true,
+  capture_mode: 'event',
   interval_seconds: 20,
+  min_interval_seconds: 3,
   platform: 'win32',
   privacy: '所有预览数据仅保存在本机内存，不上传服务器',
   sources: {
     screen: { enabled: true, available: true, engine: 'mss', detail: '' },
     ocr: { enabled: true, available: true, engine: 'winsdk', detail: '' },
+    uia: { enabled: true, available: true, engine: 'uiautomation', detail: '' },
     apps: { enabled: true, available: true, detail: '' },
     clipboard: { enabled: false, available: true, detail: '未开启' },
     activity: { enabled: true, available: true, detail: '' },
+  },
+  ocr: {
+    selected: 'auto',
+    engine: 'winsdk',
+    available: true,
+    detail: '',
+    engines: [
+      { id: 'auto', label: '自动（优先系统 OCR）', available: true, detail: '', lang: '' },
+      { id: 'winsdk', label: 'Windows 系统 OCR', available: true, detail: '', lang: 'zh-Hans-CN' },
+      {
+        id: 'tesseract',
+        label: 'Tesseract',
+        available: false,
+        detail: '未检测到 tesseract 命令',
+        lang: '',
+      },
+    ],
+  },
+  uia: {
+    selected: 'uiautomation',
+    available: true,
+    detail: '',
+    last: {
+      app: 'chrome.exe',
+      title: '页面标题',
+      url: 'https://example.test',
+      elements: 128,
+      chars: 900,
+      elapsed_ms: 45,
+      error: '',
+    },
   },
   counters: {
     frames: 3,
@@ -65,6 +105,28 @@ const ENGINE_FRAME = {
   change_ratio: 0.32,
   process: 'chrome.exe',
   title: '页面标题',
+  trigger: 'visual_change',
+  trigger_detail: 'chrome.exe → Code.exe',
+  text_source: 'uia',
+  text: '可访问性树里的结构化文本',
+  text_chars: 13,
+  text_hash: 'ab12cd34ef56',
+  aligned: false,
+  deduped_hits: 2,
+  uia: {
+    app: 'chrome.exe',
+    title: '页面标题',
+    url: 'https://example.test',
+    elements: 128,
+    chars: 900,
+    truncated: false,
+    elapsed_ms: 45,
+    detail: '',
+  },
+  elements_preview: [
+    { role: 'Document', name: '页面标题', value: '', rect: [0, 0, 1920, 1040], depth: 0 },
+    { role: 'Button', name: '提交', value: '', rect: null, depth: 3 },
+  ],
   ocr: {
     engine: 'winsdk',
     ms: 120,
@@ -72,6 +134,7 @@ const ENGINE_FRAME = {
     chars: 321,
     truncated: false,
     text: '识别到的文字',
+    detail: '这次识别失败了',
   },
 }
 
@@ -87,9 +150,13 @@ class FakeChild extends EventEmitter {
   config: Record<string, unknown>
   previewEnabled = true
   previewIntervalSeconds = 20
+  previewMinIntervalSeconds = 3
+  previewCaptureMode = 'event'
+  previewOcrEngine = 'auto'
   previewSources: Record<string, boolean> = {
     screen: true,
     ocr: true,
+    uia: true,
     apps: true,
     clipboard: false,
     activity: true,
@@ -176,8 +243,14 @@ class FakeChild extends EventEmitter {
     return {
       ...ENGINE_PREVIEW_STATUS,
       enabled: this.previewEnabled,
+      capture_mode: this.previewCaptureMode,
       interval_seconds: this.previewIntervalSeconds,
+      min_interval_seconds: this.previewMinIntervalSeconds,
       sources,
+      ocr: {
+        ...(ENGINE_PREVIEW_STATUS['ocr'] as Record<string, unknown>),
+        selected: this.previewOcrEngine,
+      },
     }
   }
 
@@ -247,6 +320,15 @@ class FakeChild extends EventEmitter {
           if (typeof record['interval_seconds'] === 'number') {
             this.previewIntervalSeconds = record['interval_seconds']
           }
+          if (typeof record['min_interval_seconds'] === 'number') {
+            this.previewMinIntervalSeconds = record['min_interval_seconds']
+          }
+          if (typeof record['capture_mode'] === 'string') {
+            this.previewCaptureMode = record['capture_mode']
+          }
+          if (typeof record['ocr_engine'] === 'string') {
+            this.previewOcrEngine = record['ocr_engine']
+          }
           const sources = record['sources']
           if (typeof sources === 'object' && sources !== null && !Array.isArray(sources)) {
             for (const [key, enabled] of Object.entries(sources as Record<string, unknown>)) {
@@ -295,6 +377,37 @@ class FakeChild extends EventEmitter {
           available: true,
           idle_seconds: 12,
           minutes: [{ minute: '12:28', active_seconds: 42 }],
+        })
+        return
+      case 'preview.uia.test':
+        if (this.options.uiaTestError === true) {
+          this.respond(request.id, {
+            ok: false,
+            error: 'UIA 不可用',
+            detail: '未检测到 uiautomation 模块',
+          })
+          return
+        }
+        this.respond(request.id, {
+          ok: true,
+          snapshot: {
+            app: 'chrome.exe',
+            title: '页面标题',
+            url: 'https://example.test',
+            hwnd: 132456,
+            window_rect: [0, 0, 1920, 1040],
+            elements: 128,
+            chars: 1843,
+            truncated: false,
+            elapsed_ms: 46,
+            text_hash: 'ab12cd34ef56',
+            error: '',
+            text: '结构化文本',
+            nodes: [
+              { role: 'Document', name: '页面标题', value: '', rect: [0, 0, 1920, 1040], depth: 0 },
+              { role: 'Button', name: '提交', value: '', rect: null, depth: 3 },
+            ],
+          },
         })
         return
       case 'shutdown':
@@ -897,6 +1010,8 @@ describe('SensorSupervisor (stdio JSON-RPC)', () => {
     const status = await supervisor.getPreviewStatus()
     expect(status.enabled).toBe(true)
     expect(status.intervalSeconds).toBe(20)
+    expect(status.minIntervalSeconds).toBe(3)
+    expect(status.captureMode).toBe('event')
     expect(status.platform).toBe('win32')
     expect(status.privacy).toContain('不上传服务器')
     expect(status.sources.screen).toEqual({
@@ -905,14 +1020,59 @@ describe('SensorSupervisor (stdio JSON-RPC)', () => {
       engine: 'mss',
     })
     expect(status.sources.clipboard.enabled).toBe(false)
+    expect(status.sources.uia).toEqual({
+      enabled: true,
+      available: true,
+      engine: 'uiautomation',
+    })
     expect(status.counters.skippedFrames).toBe(7)
     expect(status.lastFrameAt).toBe('2026-11-18T12:30:00+08:00')
+    expect(status.ocr?.selected).toBe('auto')
+    expect(status.ocr?.engine).toBe('winsdk')
+    expect(status.ocr?.engines).toHaveLength(3)
+    expect(status.ocr?.engines[2]).toEqual({
+      id: 'tesseract',
+      label: 'Tesseract',
+      available: false,
+      detail: '未检测到 tesseract 命令',
+      lang: '',
+    })
+    expect(status.uia).toEqual({
+      selected: 'uiautomation',
+      available: true,
+      detail: '',
+      last: {
+        app: 'chrome.exe',
+        title: '页面标题',
+        url: 'https://example.test',
+        elements: 128,
+        chars: 900,
+        elapsedMs: 45,
+        error: '',
+        detail: '',
+      },
+    })
 
     const frames = await supervisor.getPreviewFrames(5)
     expect(frames.total).toBe(1)
     expect(frames.frames[0]?.changeRatio).toBe(0.32)
     expect(frames.frames[0]?.ocr?.chars).toBe(321)
     expect(frames.frames[0]?.ocr?.text).toBe('识别到的文字')
+    expect(frames.frames[0]?.ocr?.detail).toBe('这次识别失败了')
+    expect(frames.frames[0]?.trigger).toBe('visual_change')
+    expect(frames.frames[0]?.triggerDetail).toBe('chrome.exe → Code.exe')
+    expect(frames.frames[0]?.textSource).toBe('uia')
+    expect(frames.frames[0]?.text).toBe('可访问性树里的结构化文本')
+    expect(frames.frames[0]?.textChars).toBe(13)
+    expect(frames.frames[0]?.textHash).toBe('ab12cd34ef56')
+    expect(frames.frames[0]?.aligned).toBe(false)
+    expect(frames.frames[0]?.dedupedHits).toBe(2)
+    expect(frames.frames[0]?.uia?.elements).toBe(128)
+    expect(frames.frames[0]?.uia?.elapsedMs).toBe(45)
+    expect(frames.frames[0]?.elementsPreview).toEqual([
+      { role: 'Document', name: '页面标题', value: '', rect: [0, 0, 1920, 1040], depth: 0 },
+      { role: 'Button', name: '提交', value: '', rect: null, depth: 3 },
+    ])
     expect(harness.children[0]?.requests.at(-1)?.params).toEqual({ limit: 5 })
 
     const image = await supervisor.getPreviewFrameImage('f1')
@@ -973,6 +1133,95 @@ describe('SensorSupervisor (stdio JSON-RPC)', () => {
 
     await expect(supervisor.getPreviewStatus()).rejects.toThrow('未运行')
     await expect(supervisor.getPreviewFrames()).rejects.toThrow('未运行')
+    await expect(supervisor.testPreviewUia()).rejects.toThrow('未运行')
     await supervisor.dispose()
+  })
+
+  it('saves the v2 preview config fields with snake_case keys', async () => {
+    const harness = createHarness()
+    const supervisor = createSupervisor(paths, harness)
+    await supervisor.start()
+
+    const status = await supervisor.savePreviewConfig({
+      captureMode: 'interval',
+      minIntervalSeconds: 5,
+      ocrEngine: 'tesseract',
+      ocrLang: 'chi_sim+eng',
+      ocrScale: 1.5,
+      privacySkipProcesses: ['KeePass.exe', '1Password.exe'],
+      sources: { uia: false },
+    })
+
+    const request = harness.children[0]?.requests
+      .filter((item) => item.method === 'preview.config.set')
+      .at(-1)
+    expect(request?.params).toEqual({
+      patch: {
+        capture_mode: 'interval',
+        min_interval_seconds: 5,
+        ocr_engine: 'tesseract',
+        ocr_lang: 'chi_sim+eng',
+        ocr_scale: 1.5,
+        privacy: { skip_processes: ['KeePass.exe', '1Password.exe'] },
+        sources: { uia: false },
+      },
+    })
+    expect(status.captureMode).toBe('interval')
+    expect(status.minIntervalSeconds).toBe(5)
+    expect(status.ocr?.selected).toBe('tesseract')
+    expect(status.sources.uia.enabled).toBe(false)
+
+    await supervisor.stop()
+  })
+
+  it('reads one UIA snapshot with a dedicated timeout budget', async () => {
+    expect(PREVIEW_UIA_TIMEOUT_MS).toBeGreaterThanOrEqual(10_000)
+    const harness = createHarness()
+    const supervisor = createSupervisor(paths, harness)
+    await supervisor.start()
+
+    const snapshot = await supervisor.testPreviewUia()
+
+    expect(snapshot.app).toBe('chrome.exe')
+    expect(snapshot.title).toBe('页面标题')
+    expect(snapshot.url).toBe('https://example.test')
+    expect(snapshot.hwnd).toBe(132456)
+    expect(snapshot.windowRect).toEqual([0, 0, 1920, 1040])
+    expect(snapshot.elements).toBe(128)
+    expect(snapshot.chars).toBe(1843)
+    expect(snapshot.truncated).toBe(false)
+    expect(snapshot.elapsedMs).toBe(46)
+    expect(snapshot.textHash).toBe('ab12cd34ef56')
+    expect(snapshot.error).toBe('')
+    expect(snapshot.text).toBe('结构化文本')
+    expect(snapshot.nodes).toHaveLength(2)
+    expect(snapshot.nodes[1]).toEqual({
+      role: 'Button',
+      name: '提交',
+      value: '',
+      rect: null,
+      depth: 3,
+    })
+    const request = harness.children[0]?.requests.find(
+      (item) => item.method === 'preview.uia.test',
+    )
+    expect(request?.params).toEqual({})
+
+    await supervisor.stop()
+  })
+
+  it('surfaces an engine UIA failure as a readable snapshot error', async () => {
+    const harness = createHarness({ uiaTestError: true })
+    const supervisor = createSupervisor(paths, harness)
+    await supervisor.start()
+
+    const snapshot = await supervisor.testPreviewUia()
+
+    expect(snapshot.error).toBe('UIA 不可用')
+    expect(snapshot.app).toBe('')
+    expect(snapshot.elements).toBe(0)
+    expect(snapshot.nodes).toEqual([])
+
+    await supervisor.stop()
   })
 })

@@ -17,6 +17,7 @@ import type {
   PreviewFrameImage,
   PreviewFrames,
   PreviewStatus,
+  PreviewUiaSnapshot,
   SensorConfigPatch,
   SensorConfigView,
   SensorLoginTestResult,
@@ -57,6 +58,7 @@ export const IPC = Object.freeze({
   PREVIEW_APPS_GET: 'axeuh:preview:apps:get',
   PREVIEW_CLIPBOARD_GET: 'axeuh:preview:clipboard:get',
   PREVIEW_ACTIVITY_GET: 'axeuh:preview:activity:get',
+  PREVIEW_UIA_TEST: 'axeuh:preview:uia-test',
   LOGS_OPEN: 'axeuh:logs:open',
   LOGS_READ: 'axeuh:logs:read',
   LOGS_STREAM_START: 'axeuh:logs:stream:start',
@@ -112,6 +114,7 @@ export interface DesktopApi {
   getPreviewApps(limit?: number): Promise<IpcResult<PreviewApps>>
   getPreviewClipboard(limit?: number): Promise<IpcResult<PreviewClipboard>>
   getPreviewActivity(minutes?: number): Promise<IpcResult<PreviewActivity>>
+  testPreviewUia(): Promise<IpcResult<PreviewUiaSnapshot>>
   openLogs(): Promise<IpcResult<void>>
   readLogs?(lines?: number): Promise<IpcResult<LogsReadResult>>
   startLogStream?(options?: {
