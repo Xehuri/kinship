@@ -194,14 +194,17 @@ function makeSettingsApi(): SettingsApiMock {
   }
 }
 
-async function mountSettings(api: SettingsApiMock): Promise<VueWrapper> {
+async function mountSettings(
+  api: SettingsApiMock,
+  stubs: Record<string, unknown> = { DataPreviewPanel: true },
+): Promise<VueWrapper> {
   installDesktopApi(api)
   const router = createTestRouter()
   await router.push('/settings')
   await router.isReady()
   // 数据预览面板有独立测试（data-preview.test.ts），这里只验证设置页外壳，故打桩隔离。
   const wrapper = mount(SettingsView, {
-    global: { plugins: [router], stubs: { DataPreviewPanel: true } },
+    global: { plugins: [router], stubs },
   })
   await flushPromises()
   return wrapper
@@ -494,6 +497,24 @@ describe('SettingsView', () => {
 
     expect(wrapper.find('[data-test="nav-preview"]').classes()).toContain('is-active')
     expect(wrapper.find('#section-preview').exists()).toBe(true)
+
+    wrapper.unmount()
+  })
+
+  it('打开数据预览工具条的「查看日志」会重新弹出日志面板', async () => {
+    const api = makeSettingsApi()
+    const wrapper = await mountSettings(api, {
+      DataPreviewPanel: {
+        template: `<button type="button" data-test="stub-preview-open-logs" @click="$emit('open-logs')">查看日志</button>`,
+      },
+    })
+
+    expect(wrapper.find('[data-test="log-viewer"]').exists()).toBe(false)
+
+    await wrapper.find('[data-test="stub-preview-open-logs"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="log-viewer"]').exists()).toBe(true)
 
     wrapper.unmount()
   })

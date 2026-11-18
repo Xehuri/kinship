@@ -637,7 +637,10 @@ async function backToMain(): Promise<void> {
             </div>
 
             <div class="settings-panel">
-              <DataPreviewPanel :active="activeSection === 'preview'" />
+              <DataPreviewPanel
+                :active="activeSection === 'preview'"
+                @open-logs="openLogViewer"
+              />
             </div>
           </section>
 

@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import {
   Accessibility,
+  ArrowLeft,
   CircleAlert,
   ImageOff,
   ListTree,
@@ -50,6 +51,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
+  (event: 'back'): void
   (event: 'open-lightbox'): void
   (event: 'read-uia', hwnd: number): void
   (event: 'load-windows'): void
@@ -156,6 +158,28 @@ onBeforeUnmount(stopCountdown)
 
 <template>
   <section class="preview-detail" data-test="preview-detail" aria-label="采集详情">
+    <div class="preview-detail__bar">
+      <button
+        type="button"
+        class="btn btn--ghost btn--sm"
+        data-test="preview-detail-back"
+        @click="emit('back')"
+      >
+        <ArrowLeft :size="13" :stroke-width="2" aria-hidden="true" />
+        返回历史
+      </button>
+      <span
+        v-if="detail !== null"
+        class="mono preview-detail__current"
+        data-test="preview-detail-current"
+      >
+        {{ detail.id }} · {{ formatDateTime(detail.ts) }}
+      </span>
+      <span v-else class="preview-detail__current preview-detail__current--empty">
+        未选中记录
+      </span>
+    </div>
+
     <header class="preview-detail__head">
       <div class="preview-detail__heading">
         <h3 class="preview-detail__name">{{ heading }}</h3>
@@ -387,15 +411,15 @@ onBeforeUnmount(stopCountdown)
     <div v-else class="preview-detail__empty" data-test="preview-detail-empty">
       <ImageOff :size="18" :stroke-width="2" aria-hidden="true" />
       <p class="preview-detail__empty-title" data-test="preview-frame-empty">
-        {{ emptyReason === 'no-frames' ? '等待采集…' : '左侧选择一条采集记录' }}
+        {{ emptyReason === 'no-frames' ? '等待采集…' : '在「采集历史」里选择一条采集记录' }}
       </p>
       <p class="preview-detail__empty-hint">
         {{
           screenDisabled
-            ? '屏幕帧采集已关闭：在「更多设置」里开启后开始采集。'
+            ? '屏幕帧采集已关闭：在「采集设置」里开启后开始采集。'
             : emptyReason === 'no-frames'
               ? '还没有采集到任何屏幕帧，可点工具条上的「立即采集」。'
-              : '历史列表里点任意一行，即可查看该帧的缩略图、元数据与文本。'
+              : '切到「采集历史」标签，点任意一行即可查看该帧的缩略图、元数据与文本。'
         }}
       </p>
     </div>
@@ -541,6 +565,28 @@ onBeforeUnmount(stopCountdown)
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
   background: var(--surface);
+}
+
+.preview-detail__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--border);
+}
+
+.preview-detail__current {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-faint);
+  font-size: 10.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preview-detail__current--empty {
+  color: var(--text-faint);
 }
 
 .preview-detail__head {

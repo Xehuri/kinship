@@ -132,6 +132,7 @@ function onRowClick(id: string): void {
 <style scoped>
 .preview-history {
   display: flex;
+  width: 100%;
   flex-direction: column;
   gap: var(--space-2);
   min-width: 0;
@@ -181,9 +182,9 @@ function onRowClick(id: string): void {
 
 .preview-history__list {
   display: flex;
+  max-height: calc(100vh - 380px);
   flex-direction: column;
   gap: 2px;
-  max-height: 520px;
   margin: 0;
   padding: 0;
   overflow-y: auto;

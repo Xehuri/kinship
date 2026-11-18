@@ -4,12 +4,15 @@ import { CircleAlert, X } from 'lucide-vue-next'
 import type { PreviewFrame, PreviewOcrEngine } from '../../../shared/types'
 import { useDataPreview } from '../composables/useDataPreview'
 import { formatCount, formatDateTime } from '../lib/format'
-import PreviewAuxTabs from './preview/PreviewAuxTabs.vue'
+import PreviewAuxPanel from './preview/PreviewAuxPanel.vue'
 import PreviewDetailPane from './preview/PreviewDetailPane.vue'
 import PreviewHistoryList from './preview/PreviewHistoryList.vue'
+import PreviewOcrPanel from './preview/PreviewOcrPanel.vue'
+import PreviewSettingsPanel from './preview/PreviewSettingsPanel.vue'
+import PreviewTabs from './preview/PreviewTabs.vue'
 import PreviewToolbar from './preview/PreviewToolbar.vue'
 import { usePreviewConfigForm } from './preview/usePreviewConfigForm'
-import type { PreviewCounterItem } from './preview/preview-shared'
+import type { PreviewCounterItem, PreviewTabKey } from './preview/preview-shared'
 import { formatClock, statusViewOf } from './preview/preview-shared'
 
 const props = withDefaults(
@@ -20,6 +23,10 @@ const props = withDefaults(
     active: true,
   },
 )
+
+const emit = defineEmits<{
+  (event: 'open-logs'): void
+}>()
 
 const preview = useDataPreview()
 const {
@@ -63,6 +70,9 @@ const {
   minIntervalError,
   maxFramesError,
 } = configForm
+
+/** 当前标签；默认「采集历史」。 */
+const activeTab = ref<PreviewTabKey>('history')
 
 const lightboxOpen = ref(false)
 const lightboxFrameId = ref('')
@@ -137,6 +147,16 @@ onBeforeUnmount(() => {
   configForm.dispose()
 })
 
+/** 点历史行：先选中该帧，再自动切到「记录详情」。 */
+function onHistorySelect(id: string): void {
+  activeTab.value = 'detail'
+  void preview.selectFrame(id)
+}
+
+function onDetailBack(): void {
+  activeTab.value = 'history'
+}
+
 function openDetailLightbox(): void {
   const frame = detail.value
   if (frame === null) return
@@ -187,13 +207,8 @@ function onKeydown(event: KeyboardEvent): void {
     <PreviewToolbar
       :status="status"
       :status-error="statusError"
-      :form="form"
-      :ocr-engines="ocrEngines"
+      :enabled="form.enabled"
       :counters="counters"
-      :interval-error="intervalError"
-      :min-interval-error="minIntervalError"
-      :max-frames-error="maxFramesError"
-      :max-frames-supported="maxFramesSupported"
       :saving="saving"
       :save-message="saveMessage"
       :save-tone="saveTone"
@@ -203,54 +218,161 @@ function onKeydown(event: KeyboardEvent): void {
       :event-fresh="eventFresh"
       :last-event-label="lastEventLabel"
       @update:enabled="configForm.setEnabled"
-      @update:capture-mode="configForm.setCaptureMode"
-      @update:interval="configForm.setIntervalSeconds"
-      @update:min-interval="configForm.setMinIntervalSeconds"
-      @update:max-frames="configForm.setMaxFrames"
-      @update:ocr-engine="configForm.setOcrEngine"
-      @update:source="(key, value) => configForm.setSource(key, value)"
       @capture-now="preview.captureNow"
+      @open-logs="emit('open-logs')"
     />
 
-    <div class="preview-layout">
-      <PreviewHistoryList
-        :history="history"
-        :ready="historyReady"
-        :selected-id="selectedId"
-        :follow-latest="followLatest"
-        :pulse-id="pulseId"
-        :error="historyError"
-        @select="preview.selectFrame"
-        @refresh="preview.refreshHistory"
-        @update:follow-latest="preview.setFollowLatest"
-      />
+    <PreviewTabs v-model="activeTab" />
 
-      <PreviewDetailPane
-        :detail="detail"
-        :loading="detailLoading"
-        :error="detailError"
-        :empty-reason="emptyReason"
-        :screen-disabled="screenDisabled"
-        :uia-test="uiaTest"
-        :uia-test-error="uiaTestError"
-        :testing-uia="testingUia"
-        :windows="windows"
-        :windows-error="windowsError"
-        @open-lightbox="openDetailLightbox"
-        @read-uia="readUiaForWindow"
-        @load-windows="preview.loadWindows"
-      />
+    <div class="preview-panel__body">
+      <div
+        v-if="activeTab === 'history'"
+        id="preview-tabpanel-history"
+        role="tabpanel"
+        aria-labelledby="preview-tab-history"
+        data-test="preview-panel-history"
+        class="preview-panel__host"
+      >
+        <PreviewHistoryList
+          :history="history"
+          :ready="historyReady"
+          :selected-id="selectedId"
+          :follow-latest="followLatest"
+          :pulse-id="pulseId"
+          :error="historyError"
+          @select="onHistorySelect"
+          @refresh="preview.refreshHistory"
+          @update:follow-latest="preview.setFollowLatest"
+        />
+      </div>
+
+      <div
+        v-else-if="activeTab === 'detail'"
+        id="preview-tabpanel-detail"
+        role="tabpanel"
+        aria-labelledby="preview-tab-detail"
+        data-test="preview-panel-detail"
+        class="preview-panel__host preview-panel__host--scroll"
+      >
+        <PreviewDetailPane
+          :detail="detail"
+          :loading="detailLoading"
+          :error="detailError"
+          :empty-reason="emptyReason"
+          :screen-disabled="screenDisabled"
+          :uia-test="uiaTest"
+          :uia-test-error="uiaTestError"
+          :testing-uia="testingUia"
+          :windows="windows"
+          :windows-error="windowsError"
+          @back="onDetailBack"
+          @open-lightbox="openDetailLightbox"
+          @read-uia="readUiaForWindow"
+          @load-windows="preview.loadWindows"
+        />
+      </div>
+
+      <div
+        v-else-if="activeTab === 'ocr'"
+        id="preview-tabpanel-ocr"
+        role="tabpanel"
+        aria-labelledby="preview-tab-ocr"
+        data-test="preview-panel-ocr"
+        class="preview-panel__host preview-panel__host--scroll"
+      >
+        <PreviewOcrPanel
+          :status="status"
+          :history="history"
+          :fetch-frame-detail="preview.fetchFrameDetail"
+        />
+      </div>
+
+      <div
+        v-else-if="activeTab === 'apps'"
+        id="preview-tabpanel-apps"
+        role="tabpanel"
+        aria-labelledby="preview-tab-apps"
+        data-test="preview-panel-apps"
+        class="preview-panel__host preview-panel__host--scroll"
+      >
+        <PreviewAuxPanel
+          tab="apps"
+          :status="status"
+          :apps="apps"
+          :clipboard="clipboard"
+          :activity="activity"
+          :apps-error="appsError"
+          :clipboard-error="clipboardError"
+          :activity-error="activityError"
+        />
+      </div>
+
+      <div
+        v-else-if="activeTab === 'clipboard'"
+        id="preview-tabpanel-clipboard"
+        role="tabpanel"
+        aria-labelledby="preview-tab-clipboard"
+        data-test="preview-panel-clipboard"
+        class="preview-panel__host preview-panel__host--scroll"
+      >
+        <PreviewAuxPanel
+          tab="clipboard"
+          :status="status"
+          :apps="apps"
+          :clipboard="clipboard"
+          :activity="activity"
+          :apps-error="appsError"
+          :clipboard-error="clipboardError"
+          :activity-error="activityError"
+        />
+      </div>
+
+      <div
+        v-else-if="activeTab === 'activity'"
+        id="preview-tabpanel-activity"
+        role="tabpanel"
+        aria-labelledby="preview-tab-activity"
+        data-test="preview-panel-activity"
+        class="preview-panel__host preview-panel__host--scroll"
+      >
+        <PreviewAuxPanel
+          tab="activity"
+          :status="status"
+          :apps="apps"
+          :clipboard="clipboard"
+          :activity="activity"
+          :apps-error="appsError"
+          :clipboard-error="clipboardError"
+          :activity-error="activityError"
+        />
+      </div>
+
+      <div
+        v-else-if="activeTab === 'settings'"
+        id="preview-tabpanel-settings"
+        role="tabpanel"
+        aria-labelledby="preview-tab-settings"
+        data-test="preview-panel-settings"
+        class="preview-panel__host preview-panel__host--scroll"
+      >
+        <PreviewSettingsPanel
+          :status="status"
+          :form="form"
+          :ocr-engines="ocrEngines"
+          :max-frames-supported="maxFramesSupported"
+          :interval-error="intervalError"
+          :min-interval-error="minIntervalError"
+          :max-frames-error="maxFramesError"
+          :saving="saving"
+          @update:capture-mode="configForm.setCaptureMode"
+          @update:interval="configForm.setIntervalSeconds"
+          @update:min-interval="configForm.setMinIntervalSeconds"
+          @update:max-frames="configForm.setMaxFrames"
+          @update:ocr-engine="configForm.setOcrEngine"
+          @update:source="(key, value) => configForm.setSource(key, value)"
+        />
+      </div>
     </div>
-
-    <PreviewAuxTabs
-      :status="status"
-      :apps="apps"
-      :clipboard="clipboard"
-      :activity="activity"
-      :apps-error="appsError"
-      :clipboard-error="clipboardError"
-      :activity-error="activityError"
-    />
 
     <div
       v-if="lightboxOpen"
@@ -302,12 +424,14 @@ function onKeydown(event: KeyboardEvent): void {
   min-width: 0;
 }
 
-.preview-layout {
-  display: grid;
-  grid-template-columns: 320px minmax(0, 1fr);
-  align-items: start;
-  gap: var(--space-3);
+.preview-panel__body {
   min-width: 0;
+}
+
+/* 每个面板自己限高滚动，避免把设置页整页撑长。 */
+.preview-panel__host--scroll {
+  max-height: calc(100vh - 320px);
+  overflow-y: auto;
 }
 
 .preview-lightbox {
@@ -379,11 +503,5 @@ function onKeydown(event: KeyboardEvent): void {
   border-radius: var(--radius-sm);
   background: var(--code-surface);
   object-fit: contain;
-}
-
-@media (max-width: 900px) {
-  .preview-layout {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 </style>

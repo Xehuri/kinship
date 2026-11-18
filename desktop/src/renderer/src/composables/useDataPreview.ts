@@ -6,6 +6,7 @@ import type {
   PreviewClipboard,
   PreviewConfigPatch,
   PreviewFrame,
+  PreviewFrameDetail,
   PreviewFrameImage,
   PreviewFrameSummary,
   PreviewHistory,
@@ -39,6 +40,11 @@ export type PreviewImageResult =
   | { readonly ok: true; readonly dataUrl: string }
   | { readonly ok: false; readonly error: string }
 
+/** 按 id 取完整帧的结果；失败时给出中文原因。 */
+export type PreviewFrameFetch =
+  | { readonly ok: true; readonly data: PreviewFrameDetail }
+  | { readonly ok: false; readonly error: string }
+
 export interface PreviewSaveResult {
   readonly ok: boolean
   readonly error: string
@@ -67,6 +73,39 @@ function messageOf(error: string | undefined, fallback: string): string {
 function imageDataUrl(image: PreviewFrameImage): string {
   const mime = SAFE_IMAGE_MIME.has(image.mime) ? image.mime : 'image/jpeg'
   return `data:${mime};base64,${image.base64}`
+}
+
+/**
+ * IPC 的 `preview.frame` 在渲染层类型里按 `PreviewFrame` 声明（旧引擎可能缺字段），
+ * 这里补成 `PreviewFrameDetail` 的必填形状，供 OCR 面板等处安全读取。
+ */
+function frameDetailOf(frame: PreviewFrame): PreviewFrameDetail {
+  const text = typeof frame.text === 'string' ? frame.text : ''
+  const textChars =
+    typeof frame.textChars === 'number' && Number.isFinite(frame.textChars)
+      ? frame.textChars
+      : text.length
+  return {
+    id: frame.id,
+    ts: frame.ts,
+    thumb: frame.thumb,
+    width: frame.width,
+    height: frame.height,
+    changeRatio: frame.changeRatio,
+    process: frame.process,
+    title: frame.title,
+    trigger: typeof frame.trigger === 'string' ? frame.trigger : '',
+    triggerDetail: typeof frame.triggerDetail === 'string' ? frame.triggerDetail : '',
+    textSource: typeof frame.textSource === 'string' ? frame.textSource : '',
+    text,
+    textChars,
+    textHash: typeof frame.textHash === 'string' ? frame.textHash : '',
+    aligned: typeof frame.aligned === 'boolean' ? frame.aligned : true,
+    dedupedHits: typeof frame.dedupedHits === 'number' ? frame.dedupedHits : 0,
+    uia: frame.uia ?? null,
+    elementsPreview: frame.elementsPreview ?? [],
+    ocr: frame.ocr ?? null,
+  }
 }
 
 function isFrameSummary(value: unknown): value is PreviewFrameSummary {
@@ -242,6 +281,19 @@ export function useDataPreview() {
   async function selectFrame(id: string): Promise<void> {
     followLatest.value = false
     await selectFrameInternal(id)
+  }
+
+  /**
+   * 按 id 取完整帧用于局部查看（如 OCR 面板展开全文），**不**改变
+   * selectedId / detail / followLatest，避免打断正在回看的记录。
+   */
+  async function fetchFrameDetail(id: string): Promise<PreviewFrameFetch> {
+    if (id.length === 0) return { ok: false, error: '缺少帧 id' }
+    const result = await api.getPreviewFrame(id)
+    if (!result.ok) {
+      return { ok: false, error: messageOf(result.error, '无法读取该帧详情') }
+    }
+    return { ok: true, data: frameDetailOf(result.data) }
   }
 
   function setFollowLatest(value: boolean): void {
@@ -507,6 +559,7 @@ export function useDataPreview() {
     loadFrameImage,
     selectFrame,
     setFollowLatest,
+    fetchFrameDetail,
     captureNow,
     loadWindows,
     testUia,

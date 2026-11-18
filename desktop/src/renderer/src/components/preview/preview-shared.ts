@@ -9,7 +9,7 @@ import type {
   PreviewWindowEntry,
 } from '../../../../shared/types'
 
-/** 六个数据源开关的固定顺序与文案（工具条「更多设置」按此渲染）。 */
+/** 六个数据源开关的固定顺序与文案（「采集设置」面板按此渲染）。 */
 export interface PreviewSourceItem {
   readonly key: PreviewSourceKey
   readonly label: string
@@ -28,6 +28,34 @@ export const PREVIEW_SOURCE_ITEMS: readonly PreviewSourceItem[] = [
   { key: 'clipboard', label: '剪贴板', hint: '记录本机复制的文本，关闭后不再读取。' },
   { key: 'activity', label: '活跃度', hint: '按分钟记录键鼠活跃时长与当前空闲秒数。' },
 ]
+
+/** 数据预览分区的七个标签；顺序即标签栏渲染顺序。 */
+export type PreviewTabKey =
+  | 'history'
+  | 'detail'
+  | 'ocr'
+  | 'apps'
+  | 'clipboard'
+  | 'activity'
+  | 'settings'
+
+export interface PreviewTabItem {
+  readonly key: PreviewTabKey
+  readonly label: string
+}
+
+export const PREVIEW_TABS: readonly PreviewTabItem[] = [
+  { key: 'history', label: '采集历史' },
+  { key: 'detail', label: '记录详情' },
+  { key: 'ocr', label: 'OCR 文本' },
+  { key: 'apps', label: '应用时长' },
+  { key: 'clipboard', label: '剪贴板' },
+  { key: 'activity', label: '活跃度' },
+  { key: 'settings', label: '采集设置' },
+]
+
+/** 三个辅助数据面板（应用时长 / 剪贴板 / 活跃度），也是顶层标签的一部分。 */
+export type PreviewAuxTabKey = 'apps' | 'clipboard' | 'activity'
 
 /** 工具条计数行的一项（帧 / OCR / 结构化 / 合并 / 跳过）。 */
 export interface PreviewCounterItem {
