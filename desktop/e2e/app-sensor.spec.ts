@@ -619,6 +619,32 @@ test('settings render the data preview section with history, detail and UIA targ
       )
       .toBe(true)
 
+    // OCR 触发条件：四项即时保存（策略立即提交，数字 600ms 防抖，进程名单 700ms 防抖）
+    await settings.waitForSelector('[data-test="preview-ocr-trigger-mode"]', 10_000)
+    await settings.select('[data-test="preview-ocr-trigger-mode"]', 'always')
+    await settings.fill('[data-test="preview-ocr-min-chars"]', '0')
+    await settings.fill('[data-test="preview-ocr-min-lines"]', '5')
+    await settings.fill('[data-test="preview-ocr-force-processes"]', 'chrome.exe, notepad.exe')
+    await expect
+      .poll(
+        async () => {
+          const patches = readPreviewPatches(sensor.requests as readonly SensorRpcRequest[])
+          const forced = patches
+            .filter((patch) => Array.isArray(patch['ocr_force_processes']))
+            .at(-1)?.['ocr_force_processes'] as string[] | undefined
+          return (
+            patches.some((patch) => patch['ocr_trigger_mode'] === 'always') &&
+            patches.some((patch) => patch['ocr_min_chars'] === 0) &&
+            patches.some((patch) => patch['ocr_min_lines'] === 5) &&
+            Array.isArray(forced) &&
+            forced.includes('chrome.exe') &&
+            forced.includes('notepad.exe')
+          )
+        },
+        { timeout: 20_000 },
+      )
+      .toBe(true)
+
     // 回到「记录详情」标签再做 UIA 读取（面板按标签渲染，切走会重置局部状态）
     await settings.click('[data-test="preview-tab-detail"]')
     await settings.waitForSelector('[data-test="preview-panel-detail"]', 10_000)
@@ -661,6 +687,16 @@ test('settings render the data preview section with history, detail and UIA targ
     )
     expect(ocrStatus).toContain('实际引擎')
     expect(ocrStatus).toContain('有 OCR 文本')
+    // 触发摘要跟随刚保存的策略：always
+    await expect
+      .poll(
+        async () =>
+          settings.evaluate(
+            `document.querySelector('[data-test="preview-ocr-trigger-summary"]')?.textContent ?? ''`,
+          ),
+        { timeout: 15_000 },
+      )
+      .toContain('总是 OCR')
     await settings.click('[data-test="preview-ocr-toggle"]')
     await settings.waitForSelector('[data-test="preview-ocr-text"]', 15_000)
     const ocrText = await settings.evaluate(
@@ -677,17 +713,18 @@ test('settings render the data preview section with history, detail and UIA targ
     )
     expect(detailOcrFromList).toContain('假引擎预览 OCR 文本')
 
-    // 没有 OCR 的帧（f2 空闲兜底帧）：详情 OCR 子标签给出原因与回到列表的入口
+    // 没有 OCR 的帧（f2 空闲兜底帧）：详情 OCR 子标签展示「本帧未跑 OCR」的原因
     await settings.click('[data-test="preview-tab-history"]')
     await settings.waitForSelector('[data-test="preview-history-item"][data-frame-id="f2"]', 10_000)
     await settings.click('[data-test="preview-history-item"][data-frame-id="f2"]')
     await settings.waitForSelector('[data-test="preview-panel-detail"]', 10_000)
     await settings.click('[data-test="preview-detail-tab-ocr"]')
     await settings.waitForSelector('[data-test="preview-detail-ocr-empty"]', 10_000)
-    const emptyReason = await settings.evaluate(
-      `document.querySelector('[data-test="preview-detail-ocr-empty-reason"]')?.textContent ?? ''`,
+    const skipReason = await settings.evaluate(
+      `document.querySelector('[data-test="preview-detail-ocr-skip"]')?.textContent ?? ''`,
     )
-    expect(emptyReason).toContain('没有 OCR')
+    expect(skipReason).toContain('本帧未跑 OCR')
+    expect(skipReason).toContain('文本已够用')
     await settings.click('[data-test="preview-detail-open-ocr-list"]')
     await settings.waitForSelector('[data-test="preview-panel-ocr"]', 10_000)
 
