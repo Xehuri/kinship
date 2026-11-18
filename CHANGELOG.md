@@ -10,6 +10,13 @@ Kinship / 知己文字品牌批（2026-10-24）：产品名、作者名与公开
 
 ### 新增
 
+- **OCR 触发条件可配置（2026-11-19）**：用户反馈「增加 ocr 触发的条件配置。字数不太行，有些是链接，但不会触发，改成行数判断？」——原先只有 40 字门槛、终端名单与「读不到树」三种触发，链接/卡片类界面字数够但仍未覆盖内容时无法触发。
+  - 引擎新增四项配置（`preview_config.json`，旧配置自动补默认）：`ocr_trigger_mode`（`auto` / `always`，默认 auto）、`ocr_min_chars`（0..4000，默认 40，0 表示不按字符数判断）、`ocr_min_lines`（0..400，默认 0 表示不启用，按可访问性树文本的非空行数算）、`ocr_force_processes`（≤20 项，额外强制 OCR 的进程名）。`_should_ocr` 改为七步：总是 OCR → 终端/强制名单 → 树文本为空 → 读不到树 → 字符数不足 → 行数不足 → 跳过。
+  - 未触发原因写进帧字段 `ocr_skip`，例如「文本已够用：53 字 / 9 行（门槛 0 字 / 5 行）」「文本已够用：100 字（门槛 40 字）」「OCR 限流：距上次识别不足 8 秒，本帧跳过」，`preview.history` 摘要与 `preview.frame` 详情都带该字段；`preview.status.ocr.trigger` 回显当前四项配置。
+  - 桌面端：「采集设置」新增「OCR 触发条件」四项即时保存控件（策略立即提交、数字 600ms 防抖、进程名单 700ms 防抖，旧引擎不支持时整组隐藏）；「OCR 文本」状态行显示触发摘要（自动时「少于 N 字 / 少于 M 行时跑 OCR」、总是 OCR、强制进程数）；「记录详情 → OCR 文本」在未触发时显示「本帧未跑 OCR：<原因>」。
+  - 验证：`pytest` **438 passed / 8 skipped**（+26，新增 `test_pc_preview_ocr_trigger.py` 25 条 + IPC 1 条，含七步分支、两种 skip 文案、限流文案、status/history/frame 字段与零上传守线）；`npm run typecheck` exit 0；`vitest` **541 passed**（+17）；`xvfb-run playwright` **18 passed / 2 skipped**；真引擎 stdio 冒烟（status 回显 trigger、patch 四项后落盘与回显一致、重启加载、stdout 全 JSON、退出码 0）。
+  - 提交：`4951eaf`（引擎配置与触发顺序）、`0104a63`（类型/校验/映射/假引擎）、`4b559d7`（设置界面与 skip 展示）、`e76c005`（e2e），文档随本提交。
+
 - **设置页改为左侧栏标签分页 + 记录详情 OCR 修复（2026-11-19）**：上一轮把标签页放进了「数据预览」内部，用户纠正「我说的 tab 是左侧栏，不是数据预览」「按照左 tab 归类，分页」；并反馈「OCR 文本有内容，但记录详情里的 OCR 文本没有任何信息」。
   - 设置页：左侧栏就是标签栏。六个分区（网络 / PC 采集端 / 数据预览 / 启动与行为 / 关于 / 重置）按标签分页，DOM 里同时只存在一个 `.settings-section`；删除滚动高亮与锚点跳转（`onSettingsScroll`、`navLocked`、`navUnlockTimer`、`releaseNavLockSoon`、`NAV_ACTIVATION_OFFSET`），`jumpTo` 只切换页面并把内容区滚回顶部；底栏「还原采集端 / 保存采集端设置」只属于「PC 采集端」页。分区内所有 `id` / `aria` / `data-test` 保持不变。
   - 记录详情 OCR：OCR 列表每条新增「在详情中查看」——选中该帧、切到「记录详情」并把子标签直接定位到 OCR 文本；详情 OCR 子标签在「该帧没有 OCR 数据」与「有数据但没识别到文字」两种空态下给出原因（可访问性树文本够用时引擎会跳过 OCR），并提供「去 OCR 文本列表」入口。根因是 OCR 列表展示的是命中帧、详情展示的是当前选中帧（通常是没跑 OCR 的最新帧），两者不是同一帧。
