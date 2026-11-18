@@ -74,7 +74,7 @@
 | DshEventBridge | `dsh_event_bridge.py` | 纯状态机（无 IO）：把 bridge `GET /v1/session/events` 的两类帧（durable Session 事件 + live 助手流）转译成前端 SSE 词表 |
 | DshHealth | `dsh_health.py` | `/health` 的 dsh 就绪缓存，与 `loom_health.py` 同构（模块级缓存 + 后台探针 + 公开读取器）；探针调 `DshClient.health_check()`（bridge `GET /v1/health`，异常也返回 offline 信封不外抛） |
 | DshPaths | `dsh_paths.py` | 把 Kinship 数据路径推给 dsh 计划调度器（bridge `POST /v1/kinship/paths`）：plan master/overlay 路径由后端在生命周期点主动推送一次（`reason` 仅作诊断标签 boot/data_paths/ai_surface/health），bridge 缓存后供排班器定位数据根 |
-| DshToolAuth | `dsh_tool_auth.py` | 把后端内部地址 + 长期 service token 推给 dsh bridge（工具回调凭据，`POST /v1/kinship/tool-auth`）；bridge 只放内存不落盘，GET 只回脱敏状态 |
+| DshToolAuth | `dsh_tool_auth.py` | 把后端内部地址 + 长期 service token 推给 dsh bridge（工具回调凭据，`POST /v1/kinship/tool-auth`）；bridge 只放内存不落盘，GET 只回脱敏状态。**必须心跳补推**：`maybe_schedule_push()` 由 `dsh_health` 每次在线探测驱动（60 秒节流、无 token 600 秒退避），否则 dsh 重启（内存凭据丢失、探针又没采到 offline）会让工具面永久失效 |
 
 #### Loom 历史消息转换（`loom_messages.py`，W43/W50 修正）
 

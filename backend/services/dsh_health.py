@@ -13,6 +13,13 @@ checked_at / age_s。preset、bound 只在 bridge GET /v1/session 里，本探�
 不追加第二次请求（公开端点保持零额外往来；且不修改 dsh_client.py 的信封）。
 离线原因（detail）只进日志、不进 /health，与 loom_health 同口径，避免公开
 端点回显内部错误串。
+
+在线探测除状态跃迁外还承担**工具授权心跳**：bridge 只把后端地址与 service
+token 放内存，dsh 一重启就丢；而 15 秒间隔的探针可能一次都没采到 offline
+（快速重启没有状态跃迁），旧实现只在跃迁时推送会让 dsh 原生工具永久失效。
+因此每次在线探测都调 ``dsh_tool_auth.maybe_schedule_push``（内建 60 秒节流，
+幂等覆盖），跃迁时另加一次立即推送；数据路径仍只在跃迁时推（bridge 会落盘，
+重启时自行加载）。
 """
 
 import asyncio
@@ -51,7 +58,7 @@ def _record(
     session_id: Optional[str],
     detail: Optional[str],
 ) -> None:
-    """刷缓存 + 状态跃迁日志；跃迁到 online 时顺带调度推送。"""
+    """刷缓存 + 状态跃迁日志 + 在线时的推送调度（路径按跃迁、工具授权按心跳）。"""
     global _last_status, _last_log_at
     now = time.time()
     _STATE.update(
@@ -62,28 +69,30 @@ def _record(
             "checked_at": now,
         }
     )
-    should_log = state != _last_status or (
-        state == "offline" and now - _last_log_at >= OFFLINE_LOG_INTERVAL_S
-    )
-    if should_log:
-        if state == "online":
+    transition = state != _last_status
+    if state == "online":
+        if transition:
             logger.info(
                 "[DshHealth] online version=%s session=%s",
                 version or "unknown",
                 session_id or "unknown",
             )
-            # 跃迁到 online（含首探 unknown->online 与离线恢复）：bridge 刚就位，
-            # 把数据路径推给计划调度器、把后端地址 + service token 推给工具回调面，
-            # dsh 侧无需等下一次配置变更。两模块本地 import：dsh_client 依赖链不
-            # 进入本模块 import 面（B5 纯度）。
-            from services.dsh_paths import schedule_push
-            from services.dsh_tool_auth import schedule_push as schedule_tool_auth_push
+        # 跃迁到 online（含首探 unknown->online 与离线恢复）：bridge 刚就位，
+        # 把数据路径推给计划调度器；工具授权除跃迁外还要按心跳补推（bridge 的
+        # 凭据只在内存，dsh 快速重启可能不产生 offline 采样）。两模块本地 import：
+        # dsh_client 依赖链不进入本模块 import 面（B5 纯度）。
+        from services.dsh_paths import schedule_push
+        from services.dsh_tool_auth import maybe_schedule_push
 
+        if transition:
             schedule_push("health")
-            schedule_tool_auth_push("health")
-        else:
-            logger.warning("[DshHealth] offline: %s", detail or "unknown")
+        maybe_schedule_push("health", force=transition)
+    elif transition or now - _last_log_at >= OFFLINE_LOG_INTERVAL_S:
+        logger.warning("[DshHealth] offline: %s", detail or "unknown")
+    if transition:
         _last_status = state
+        _last_log_at = now
+    elif state == "offline" and now - _last_log_at >= OFFLINE_LOG_INTERVAL_S:
         _last_log_at = now
 
 

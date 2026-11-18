@@ -6,6 +6,13 @@ Kinship / 知己文字品牌批（2026-10-24）：产品名、作者名与公开
 
 ### 新增
 
+- **修复 dsh 原生工具授权在 dsh 重启后永久失效（2026-11-18）**：dsh 的 `kinship-bridge` 只把后端地址 + service token 放在内存（不落盘是有意的安全设计），所以 dsh 一重启凭据就没了；但后端只在「boot / ai_backend 变更 / 建号 / dsh 健康探针 offline→online 跃迁」四个时机推送。15 秒间隔的健康探针很容易完全错过一次几秒的重启（没有离线采样 = 没有跃迁），于是工具面（手机通知、提醒板、TTS）一直报「Kinship 桥尚未收到后端的工具授权」，直到后端或 dsh 再重启。
+  - 修复：`services/dsh_tool_auth.py` 新增在线心跳 `maybe_schedule_push()`——距上次尝试超过 `REFRESH_INTERVAL_S`（60 秒）就再推一次（幂等覆盖），无 service token 时按 `TOKEN_MISSING_BACKOFF_S`（600 秒）退避以免刷告警；`services/dsh_health.py` 改成**每次在线探测**都驱动这个心跳（跃迁时 `force` 立即推一次，行为不变）。数据路径推送保持只在跃迁时发生（bridge 会落盘 `paths.json`，重启自加载，不需要心跳）。
+  - 影响面：任何 bridge 重启/热重载（内存凭据丢失）都能在一个心跳周期内自愈；最坏窗口 60 秒（原来可能是永久）。
+  - 验证：先加 3 个失败用例（`test_online_heartbeat_repushes_tool_auth_after_interval`、`test_maybe_schedule_push_throttles_and_force_bypasses`、`test_maybe_schedule_push_backs_off_when_service_token_missing`），实现后转绿；dsh 子集 121 passed；真实面 QA 用真 HTTP 服务器当 bridge + 真 `DshClient` + 真 `probe_once` 跑通「跃迁推一次 → 清空 bridge 内存模拟重启 → 间隔内不推 → 越过间隔自愈 → 连续探测不刷请求」。
+  - 现场证据：hxy 实例桥 `GET /v1/kinship/tool-auth` 返回 `configured:false`，其后端日志显示 12:57:48 成功推送后再无推送，而 dsh2 于 19:31:39 重启——正是「重启太快、探针没看到离线」的形状；主实例 13:36 重启较慢被探针采到，13:37:12 自动恢复，可作对照。
+  - 部署：两个后端进程都需要重启才会加载新代码（`POST /api/screen/restart` 或 `systemctl restart axeuh-health` / `axeuh-kinship-hxy`）；重启后无需再手动做什么，心跳会自己把凭据补进 bridge。
+
 - **同机多实例部署手册（2026-11-18）**：新增 [docs/ops/multi-instance.md](docs/ops/multi-instance.md)，把「同一台机器上为第二位使用者再部署一套 Kinship」写成可执行手册：共享/隔离矩阵、AI 根初始化、dsh 九个 `link:` 包与 bridge 环境变量、后端 unit 的环境变量与 BindPaths 私有挂载、无浏览器向导的 auth/onboarding 预置、Caddy + lego DNS-01 证书 + A/AAAA/ddns、验证清单与回滚。文档使用占位符，不含真实主机路径或凭据；实例实际值另存于实例根 `DEPLOY.md`（不入公开仓）。
 
 - **数据预览升级：UI Automation 结构化文本 + 可切换 OCR + 事件驱动采集（2026-11-18）**：按 screenpipe 的采集思路重做本机预览——不按固定帧率录屏，而是事件触发采样；像素只是证据，真正给 AI 用的是同一时刻从操作系统读到的结构化文本。

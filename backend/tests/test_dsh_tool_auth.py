@@ -513,3 +513,63 @@ def test_service_plane_boot_schedules_tool_auth(monkeypatch) -> None:
 
     assert report["subsystems"]["config_appliers"] == "ok"
     assert pushed == ["boot"]
+
+# ---------------------------------------------------------------------------
+# 心跳补推：dsh 重启会丢掉 bridge 内存里的凭据，而 health 可能看不到离线窗口
+# ---------------------------------------------------------------------------
+
+
+def test_online_heartbeat_repushes_tool_auth_after_interval(monkeypatch) -> None:
+    """dsh 快速重启（探针没采到 offline）时，靠在线心跳把凭据补推回去。"""
+    calls: List[str] = []
+    monkeypatch.setattr(dsh_tool_auth, "schedule_push", _recorder(calls))
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(dsh_tool_auth.time, "monotonic", lambda: clock["t"])
+
+    dsh_health._record("online", "0.2.1", "dsh-sess-1", None)
+    assert calls == ["health"], "首次 online 跃迁应立即推一次"
+
+    dsh_health._record("online", "0.2.1", "dsh-sess-1", None)
+    assert calls == ["health"], "心跳间隔内不重复推"
+
+    clock["t"] += dsh_tool_auth.REFRESH_INTERVAL_S + 1.0
+    dsh_health._record("online", "0.2.1", "dsh-sess-1", None)
+    assert calls == ["health", "health"], "越过心跳间隔后必须补推（dsh 重启丢凭据的自愈路径）"
+
+
+def test_maybe_schedule_push_throttles_and_force_bypasses(monkeypatch) -> None:
+    calls: List[str] = []
+    monkeypatch.setattr(dsh_tool_auth, "schedule_push", _recorder(calls))
+    clock = {"t": 500.0}
+    monkeypatch.setattr(dsh_tool_auth.time, "monotonic", lambda: clock["t"])
+
+    assert dsh_tool_auth.maybe_schedule_push("health") is True
+    assert dsh_tool_auth.maybe_schedule_push("health") is False  # 间隔内
+    assert dsh_tool_auth.maybe_schedule_push("health", force=True) is True  # 跃迁/配置变更
+    clock["t"] += dsh_tool_auth.REFRESH_INTERVAL_S + 1.0
+    assert dsh_tool_auth.maybe_schedule_push("health") is True
+    assert calls == ["health", "health", "health"]
+
+
+def test_maybe_schedule_push_backs_off_when_service_token_missing(monkeypatch) -> None:
+    """没有 service token 时不必每 60 秒刷一次失败告警，退避到 10 分钟。"""
+    calls: List[str] = []
+    monkeypatch.setattr(dsh_tool_auth, "schedule_push", _recorder(calls))
+    clock = {"t": 900.0}
+    monkeypatch.setattr(dsh_tool_auth.time, "monotonic", lambda: clock["t"])
+    dsh_tool_auth._last_push = {
+        "ok": False,
+        "status": None,
+        "reason": "health",
+        "error": dsh_tool_auth.SERVICE_TOKEN_MISSING,
+        "at": 1,
+    }
+    dsh_tool_auth._last_attempt_mono = 900.0
+
+    clock["t"] += dsh_tool_auth.REFRESH_INTERVAL_S + 1.0
+    assert dsh_tool_auth.maybe_schedule_push("health") is False
+
+    clock["t"] += dsh_tool_auth.TOKEN_MISSING_BACKOFF_S
+    assert dsh_tool_auth.maybe_schedule_push("health") is True
+    assert calls == ["health"]
+

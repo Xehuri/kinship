@@ -25,6 +25,11 @@ dsh 侧无需任何显式配置。
 - **永不抛**：``push_tool_auth`` 把一切异常（传输/构造/配置）收成
   ``{"ok": False, "error": ...}``；失败详情过 ``core.redaction.redact_text``，
   并把本次 token 字面量再兜底抹掉——**token 绝不进日志、绝不进错误串**。
+- **心跳补推（2026-11-18 修复）**：bridge 的凭据只存内存，dsh 一重启就丢；而
+  dsh 健康探针每 15 秒一次，快速重启可能一次都没采到 offline（没有状态跃迁），
+  旧实现只在跃迁时推 → 工具面永久失效。``maybe_schedule_push`` 提供在线心跳：
+  距上次尝试超过 ``REFRESH_INTERVAL_S`` 就再推一次（幂等，bridge 覆盖旧值）；
+  无 service token 时按 ``TOKEN_MISSING_BACKOFF_S`` 退避，避免刷告警。
 - **合并**：与 dsh_paths 同款——同一在途任务期间或 1 秒内的连续调用只产生一次
   推送；无运行中事件循环（同步脚本/测试上下文）时 no-op，只记 debug。
 - 诊断面 ``last_push()`` 只回状态（reason/status/at/error），**不含 token**。
@@ -47,12 +52,18 @@ SOURCE = "kinship-backend"
 TOOL_HOST = "127.0.0.1"
 # 合并窗口：启动期多个钩子在同一秒内连发，只保留首个 reason
 MIN_INTERVAL_S = 1.0
+# 在线心跳间隔（秒）：bridge 内存凭据可能在 dsh 重启后丢失，按此节拍补推
+REFRESH_INTERVAL_S = 60.0
+# service token 缺失时的退避间隔（秒）：没有 token 时不必每分钟刷一次失败告警
+TOKEN_MISSING_BACKOFF_S = 600.0
 # 无 service token（尚未建号）时的结果错误码：调用方按此判定“不需要重试”
 SERVICE_TOKEN_MISSING = "service_token_missing"
 
 _last_push: Optional[Dict[str, Any]] = None
 _task: Optional[asyncio.Task] = None
 _scheduled_at: Optional[float] = None
+# 最近一次「尝试推送」的 monotonic 时刻（心跳节流用，与 _last_push 的墙钟分开）
+_last_attempt_mono: float = 0.0
 
 
 def _now_ms() -> int:
@@ -195,30 +206,75 @@ async def _run(reason: str) -> None:
         )
 
 
-def schedule_push(reason: str) -> None:
+def schedule_push(reason: str) -> bool:
     """fire-and-forget 推送调度（同步入口，交给当前事件循环执行）。
 
     - 无运行中事件循环（同步工具/测试/脚本上下文）：no-op，只记 debug；
     - 已有在途任务，或距上次调度不足 ``MIN_INTERVAL_S``：合并掉本次调用；
     - 否则在当前循环 create_task，结果只进日志与 ``last_push()``。
+
+    Returns:
+        是否真的创建了推送任务（被合并/no-op 时 False）。
     """
     global _task, _scheduled_at
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         logger.debug("[DshToolAuth] no running loop, skip push reason=%s", reason)
-        return
+        return False
     if _task is not None and not _task.done():
         logger.debug("[DshToolAuth] push in flight, coalesce reason=%s", reason)
-        return
+        return False
     now = time.monotonic()
     if _scheduled_at is not None and now - _scheduled_at < MIN_INTERVAL_S:
         logger.debug(
             "[DshToolAuth] push coalesced (<%.1fs) reason=%s", MIN_INTERVAL_S, reason
         )
-        return
+        return False
     _scheduled_at = now
     _task = loop.create_task(_run(reason), name=f"dsh-tool-auth-push:{reason}")
+    return True
+
+
+def _heartbeat_interval() -> float:
+    """当前心跳/重试间隔：无 service token 时退避，其余按固定节拍。"""
+    last = _last_push
+    if (
+        isinstance(last, dict)
+        and not last.get("ok")
+        and last.get("error") == SERVICE_TOKEN_MISSING
+    ):
+        return TOKEN_MISSING_BACKOFF_S
+    return REFRESH_INTERVAL_S
+
+
+def maybe_schedule_push(reason: str, *, force: bool = False) -> bool:
+    """按心跳节流地补推一次（dsh 重启丢凭据的自愈路径）。
+
+    dsh 的 bridge 只把凭据放在内存：dsh 重启后必须有人重推。健康探针的
+    「offline→online 跃迁」只在探针真的看到过离线时才有，而 15 秒间隔的探针
+    很容易错过一次几秒的重启——所以在线探测本身也要按 ``REFRESH_INTERVAL_S``
+    定期补推。``force=True`` 用于真正的跃迁（立即推，不等节拍）。
+
+    Args:
+        reason: 诊断标签（health/ai_surface/...），不影响载荷。
+        force: 跳过节流立即推（状态跃迁、配置变更等确定需要立刻生效的时机）。
+
+    Returns:
+        本次是否通过节流（True = 已把推送交给 ``schedule_push``；无运行中事件
+        循环时由它自身 no-op，但心跳时刻已经推进，不会因此产生重试风暴）。
+    """
+    global _last_attempt_mono
+    now = time.monotonic()
+    interval = _heartbeat_interval()
+    if not force and _last_attempt_mono and (now - _last_attempt_mono) < interval:
+        logger.debug(
+            "[DshToolAuth] heartbeat skipped (<%.0fs) reason=%s", interval, reason
+        )
+        return False
+    _last_attempt_mono = now
+    schedule_push(reason)
+    return True
 
 
 def last_push() -> Optional[Dict[str, Any]]:
@@ -228,7 +284,8 @@ def last_push() -> Optional[Dict[str, Any]]:
 
 def _reset_state() -> None:
     """清空模块状态（仅测试用）。"""
-    global _last_push, _task, _scheduled_at
+    global _last_push, _task, _scheduled_at, _last_attempt_mono
     _last_push = None
     _task = None
     _scheduled_at = None
+    _last_attempt_mono = 0.0
