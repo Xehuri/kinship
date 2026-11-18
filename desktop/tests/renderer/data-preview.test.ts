@@ -865,6 +865,117 @@ describe('数据预览 OCR 文本面板', () => {
 
     expect(wrapper.find('[data-test="preview-ocr-empty-reason"]').text()).toBe('还没有采集记录。')
   })
+
+  it('点「在详情中查看」选中该帧并切到记录详情的 OCR 子标签', async () => {
+    const api = ocrFrame('f3')
+    const wrapper = await mountPanel(api)
+    await switchTab(wrapper, 'ocr')
+
+    const openDetail = wrapper.find('[data-test="preview-ocr-open-detail"]')
+    expect(openDetail.exists()).toBe(true)
+    expect(openDetail.attributes('data-frame-id')).toBe('f3')
+    expect(openDetail.text()).toContain('在详情中查看')
+
+    await openDetail.trigger('click')
+    await flushPromises()
+
+    // 直达记录详情，选中该帧且子标签停在 OCR
+    expectOnlyPanel(wrapper, 'detail')
+    expect(api.getPreviewFrame).toHaveBeenLastCalledWith('f3')
+    expect(
+      wrapper.find('[data-test="preview-detail-tab-ocr"]').attributes('aria-selected'),
+    ).toBe('true')
+    expect(wrapper.find('[data-test="preview-frame-ocr-text"]').exists()).toBe(true)
+
+    // 点击会关闭「跟随最新」，便于回看该帧
+    await switchTab(wrapper, 'history')
+    expect(wrapper.find('[data-test="preview-follow-latest"]').attributes('aria-checked')).toBe(
+      'false',
+    )
+  })
+
+  it('从 OCR 列表连续跳转两次，第二次仍停在 OCR 子标签', async () => {
+    const api = ocrFrame('f3')
+    const wrapper = await mountPanel(api)
+    await switchTab(wrapper, 'ocr')
+
+    await wrapper.find('[data-test="preview-ocr-open-detail"]').trigger('click')
+    await flushPromises()
+    expect(
+      wrapper.find('[data-test="preview-detail-tab-ocr"]').attributes('aria-selected'),
+    ).toBe('true')
+
+    // 先在详情里手动切回结构化文本，再回 OCR 列表跳转一次
+    await wrapper.find('[data-test="preview-detail-tab-text"]').trigger('click')
+    await switchTab(wrapper, 'ocr')
+    await wrapper.find('[data-test="preview-ocr-open-detail"]').trigger('click')
+    await flushPromises()
+
+    expectOnlyPanel(wrapper, 'detail')
+    expect(
+      wrapper.find('[data-test="preview-detail-tab-ocr"]').attributes('aria-selected'),
+    ).toBe('true')
+  })
+
+  it('详情 OCR 子标签在该帧没有 OCR 数据时给出原因并可回到 OCR 列表', async () => {
+    const api = makePreviewApi({
+      getPreviewHistory: vi.fn().mockResolvedValue({
+        ok: true,
+        data: makePreviewHistory([makePreviewFrameSummary({ id: 'f3', ocrChars: 0 })]),
+      }),
+      getPreviewFrame: vi.fn((id: string) =>
+        Promise.resolve({ ok: true, data: makePreviewFrame({ id, ocr: null }) }),
+      ),
+    })
+    const wrapper = await mountPanel(api)
+    await switchTab(wrapper, 'detail')
+    await wrapper.find('[data-test="preview-detail-tab-ocr"]').trigger('click')
+
+    const empty = wrapper.find('[data-test="preview-detail-ocr-empty"]')
+    expect(empty.exists()).toBe(true)
+    expect(empty.text()).toContain('该帧没有 OCR 数据')
+    expect(empty.text()).toContain('可访问性树文本已经够用时引擎会跳过 OCR')
+    expect(empty.text()).toContain('「OCR 文本」')
+
+    await wrapper.find('[data-test="preview-detail-open-ocr-list"]').trigger('click')
+    await flushPromises()
+    expectOnlyPanel(wrapper, 'ocr')
+    expect(wrapper.find('[data-test="preview-ocr"]').exists()).toBe(true)
+  })
+
+  it('详情 OCR 有数据但没有文字时说明引擎与耗时', async () => {
+    const api = makePreviewApi({
+      getPreviewFrame: vi.fn((id: string) =>
+        Promise.resolve({
+          ok: true,
+          data: makePreviewFrame({
+            id,
+            ocr: {
+              engine: 'winsdk',
+              ms: 120,
+              lang: 'zh-Hans',
+              chars: 0,
+              truncated: false,
+              text: '',
+            },
+          }),
+        }),
+      ),
+    })
+    const wrapper = await mountPanel(api)
+    await switchTab(wrapper, 'detail')
+    await wrapper.find('[data-test="preview-detail-tab-ocr"]').trigger('click')
+
+    const empty = wrapper.find('[data-test="preview-detail-ocr-empty"]')
+    expect(empty.exists()).toBe(true)
+    expect(empty.text()).toContain('该帧 OCR 没有识别到文字')
+    expect(empty.text()).toContain('引擎 winsdk')
+    expect(empty.text()).toContain('耗时 120 ms')
+
+    await wrapper.find('[data-test="preview-detail-open-ocr-list"]').trigger('click')
+    await flushPromises()
+    expectOnlyPanel(wrapper, 'ocr')
+  })
 })
 
 describe('数据预览其余面板', () => {
@@ -1302,5 +1413,43 @@ describe('PreviewDetailPane', () => {
     await wrapper.find('[data-test="preview-detail-back"]').trigger('click')
 
     expect(wrapper.emitted('back')).toHaveLength(1)
+  })
+
+  it('initialTab 直接把内部子标签设为 OCR', () => {
+    const wrapper = mountPane({ detail: makePreviewFrame(), initialTab: 'ocr' })
+
+    expect(wrapper.find('[data-test="preview-detail-tab-ocr"]').attributes('aria-selected')).toBe(
+      'true',
+    )
+    expect(wrapper.find('[data-test="preview-detail-tab-text"]').attributes('aria-selected')).toBe(
+      'false',
+    )
+  })
+
+  it('用户手动点子标签后不被 initialTab 同值覆盖', async () => {
+    const wrapper = mountPane({ detail: makePreviewFrame(), initialTab: 'ocr' })
+
+    await wrapper.find('[data-test="preview-detail-tab-text"]').trigger('click')
+    expect(wrapper.find('[data-test="preview-detail-tab-text"]').attributes('aria-selected')).toBe(
+      'true',
+    )
+
+    // 父组件仍是 'ocr'（同值不触发 watch），手动选择保持不变
+    expect(wrapper.find('[data-test="preview-detail-tab-ocr"]').attributes('aria-selected')).toBe(
+      'false',
+    )
+  })
+
+  it('OCR 空态容器在两种情况下都保留 preview-detail-ocr-empty 标识', async () => {
+    const emptyText = mountPane({
+      detail: makePreviewFrame({
+        ocr: { engine: 'winsdk', ms: 9, lang: 'zh-Hans', chars: 0, truncated: false, text: '' },
+      }),
+      initialTab: 'ocr',
+    })
+    expect(emptyText.find('[data-test="preview-detail-ocr-empty"]').exists()).toBe(true)
+
+    const noOcr = mountPane({ detail: makePreviewFrame({ ocr: null }), initialTab: 'ocr' })
+    expect(noOcr.find('[data-test="preview-detail-ocr-empty"]').exists()).toBe(true)
   })
 })

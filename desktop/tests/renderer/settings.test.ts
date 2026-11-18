@@ -210,8 +210,15 @@ async function mountSettings(
   return wrapper
 }
 
-/** 健康条默认收起，断言展开区内容前先点开「详情」。 */
+/** 左侧栏就是标签栏：点对应 rail 按钮后才会渲染该分区。 */
+async function openSection(wrapper: VueWrapper, id: string): Promise<void> {
+  await wrapper.find(`[data-test="nav-${id}"]`).trigger('click')
+  await flushPromises()
+}
+
+/** 健康条默认收起，断言展开区内容前先切到「PC 采集端」并点开「详情」。 */
 async function openHealthDetails(wrapper: VueWrapper): Promise<void> {
+  await openSection(wrapper, 'sensor')
   await wrapper.find('[data-test="health-details"]').trigger('click')
   await flushPromises()
 }
@@ -227,20 +234,26 @@ describe('SettingsView', () => {
     const wrapper = await mountSettings(api)
 
     expect(wrapper.text()).toContain('桌面设置')
-    expect(wrapper.find('[data-test="health-strip"]').text()).toContain('已连接服务器')
-    expect(wrapper.find('.rail__status').text()).toContain('已连接服务器')
-    expect(wrapper.text()).toContain('1.0.0')
-    expect(wrapper.text()).toContain('Electron')
+    expect(wrapper.find('#section-network').exists()).toBe(true)
     expect(wrapper.find('[data-test="network-editor"]').exists()).toBe(true)
     expect(wrapper.find('[data-test="active-connection"]').text()).toContain('server.example:8768')
     expect(wrapper.text()).not.toContain('配置接口将在后续版本开放')
     expect(wrapper.find('[data-test="nav-server"]').exists()).toBe(false)
+
+    // 左侧栏是标签栏：rail 底部的采集端状态常驻，健康条只在「PC 采集端」页。
+    expect(wrapper.find('.rail__status').text()).toContain('已连接服务器')
+    await openSection(wrapper, 'sensor')
+    expect(wrapper.find('[data-test="health-strip"]').text()).toContain('已连接服务器')
 
     await wrapper.find('[data-test="health-details"]').trigger('click')
     const details = wrapper.find('[data-test="health-details-panel"]')
     expect(details.text()).toContain('已登录')
     expect(details.text()).toContain('待上传队列')
     expect(details.text()).toContain('3 条')
+
+    await openSection(wrapper, 'about')
+    expect(wrapper.text()).toContain('1.0.0')
+    expect(wrapper.text()).toContain('Electron')
   })
 
   it('saves edited network layers from the editor', async () => {
@@ -319,6 +332,7 @@ describe('SettingsView', () => {
   it('saves startup preferences immediately when toggled', async () => {
     const api = makeSettingsApi()
     const wrapper = await mountSettings(api)
+    await openSection(wrapper, 'startup')
 
     await wrapper.find('[data-test="startup-minimize-to-tray"]').trigger('click')
     await flushPromises()
@@ -345,6 +359,7 @@ describe('SettingsView', () => {
       code: 'SAVE_FAILED',
     })
     const wrapper = await mountSettings(api)
+    await openSection(wrapper, 'startup')
 
     await wrapper.find('[data-test="startup-minimize-to-tray"]').trigger('click')
     await flushPromises()
@@ -425,6 +440,7 @@ describe('SettingsView', () => {
   it('saves the sensor config with the active network layer address', async () => {
     const api = makeSettingsApi()
     const wrapper = await mountSettings(api)
+    await openSection(wrapper, 'sensor')
 
     await wrapper.find('[data-test="save-all"]').trigger('click')
     await flushPromises()
@@ -448,6 +464,7 @@ describe('SettingsView', () => {
       error: 'missing runtime',
     })
     const wrapper = await mountSettings(api)
+    await openSection(wrapper, 'sensor')
 
     await wrapper.find('[data-test="save-all"]').trigger('click')
     await flushPromises()
@@ -460,6 +477,7 @@ describe('SettingsView', () => {
   it('switches between credential and token authentication modes', async () => {
     const api = makeSettingsApi()
     const wrapper = await mountSettings(api)
+    await openSection(wrapper, 'sensor')
 
     expect(wrapper.find('[data-test="sensor-username"]').exists()).toBe(true)
 
@@ -481,6 +499,7 @@ describe('SettingsView', () => {
     expect(navLabels[sensorIndex + 1]).toContain('数据预览')
     expect(wrapper.find('[data-test="nav-preview"]').attributes('aria-label')).toBe('数据预览')
 
+    await openSection(wrapper, 'preview')
     const section = wrapper.find('#section-preview')
     expect(section.exists()).toBe(true)
     expect(section.text()).toContain('数据预览')
@@ -508,6 +527,7 @@ describe('SettingsView', () => {
         template: `<button type="button" data-test="stub-preview-open-logs" @click="$emit('open-logs')">查看日志</button>`,
       },
     })
+    await openSection(wrapper, 'preview')
 
     expect(wrapper.find('[data-test="log-viewer"]').exists()).toBe(false)
 
@@ -532,6 +552,7 @@ describe('SettingsView', () => {
       }),
     })
     const wrapper = await mountSettings(api)
+    await openSection(wrapper, 'sensor')
 
     const strip = wrapper.find('[data-test="health-strip"]')
     expect(strip.exists()).toBe(true)
@@ -548,6 +569,7 @@ describe('SettingsView', () => {
   it('runs a login test, renders the success result and refreshes the sensor status', async () => {
     const api = makeSettingsApi()
     const wrapper = await mountSettings(api)
+    await openSection(wrapper, 'sensor')
     expect(api.getSensorStatus).toHaveBeenCalledTimes(1)
 
     await wrapper.find('[data-test="health-test-login"]').trigger('click')
@@ -566,6 +588,7 @@ describe('SettingsView', () => {
     const withoutLoginTest = { ...api } as Partial<SettingsApiMock>
     delete withoutLoginTest.testSensorLogin
     const wrapper = await mountSettings(withoutLoginTest as SettingsApiMock)
+    await openSection(wrapper, 'sensor')
 
     await wrapper.find('[data-test="health-test-login"]').trigger('click')
     await flushPromises()
@@ -588,6 +611,7 @@ describe('SettingsView', () => {
   it('opens the reset warning without calling the API', async () => {
     const api = makeSettingsApi()
     const wrapper = await mountSettings(api)
+    await openSection(wrapper, 'reset')
 
     await wrapper.find('[data-test="reset-all"]').trigger('click')
     await flushPromises()
@@ -602,6 +626,7 @@ describe('SettingsView', () => {
   it('requires the exact phrase and calls resetAll once from the final step', async () => {
     const api = makeSettingsApi()
     const wrapper = await mountSettings(api)
+    await openSection(wrapper, 'reset')
 
     await wrapper.find('[data-test="reset-all"]').trigger('click')
     await wrapper.find('[data-test="reset-continue"]').trigger('click')
@@ -624,6 +649,7 @@ describe('SettingsView', () => {
   it('cancels the reset without calling the API', async () => {
     const api = makeSettingsApi()
     const wrapper = await mountSettings(api)
+    await openSection(wrapper, 'reset')
 
     await wrapper.find('[data-test="reset-all"]').trigger('click')
     await wrapper.find('[data-test="reset-cancel"]').trigger('click')
@@ -641,6 +667,7 @@ describe('SettingsView', () => {
       code: 'RESET_FAILED',
     })
     const wrapper = await mountSettings(api)
+    await openSection(wrapper, 'reset')
 
     await wrapper.find('[data-test="reset-all"]').trigger('click')
     await wrapper.find('[data-test="reset-continue"]').trigger('click')
@@ -671,6 +698,7 @@ describe('SettingsView 设置页外壳（去 sticky、单处动作、展开详�
     expect(source).not.toMatch(/sticky/i)
     expect(source).not.toMatch(/position:\s*fixed/i)
 
+    await openSection(wrapper, 'sensor')
     const strip = wrapper.find('[data-test="health-strip"]')
     expect(strip.exists()).toBe(true)
     expect(strip.attributes('data-expanded')).toBe('false')
@@ -681,16 +709,23 @@ describe('SettingsView 设置页外壳（去 sticky、单处动作、展开详�
     const api = makeSettingsApi()
     const wrapper = await mountSettings(api)
 
+    // 分页后只有当前分区在 DOM 里：健康条随「PC 采集端」出现，切走即消失。
+    expect(wrapper.findAll('[data-test="health-strip"]')).toHaveLength(0)
+    await openSection(wrapper, 'sensor')
     expect(wrapper.findAll('[data-test="health-strip"]')).toHaveLength(1)
     expect(wrapper.find('#section-sensor [data-test="health-strip"]').exists()).toBe(true)
-    expect(wrapper.find('#section-preview [data-test="health-strip"]').exists()).toBe(false)
-    expect(wrapper.find('#section-network [data-test="health-strip"]').exists()).toBe(false)
     expect(wrapper.find('.settings-content > [data-test="health-strip"]').exists()).toBe(false)
+
+    await openSection(wrapper, 'preview')
+    expect(wrapper.find('[data-test="health-strip"]').exists()).toBe(false)
+    await openSection(wrapper, 'network')
+    expect(wrapper.find('[data-test="health-strip"]').exists()).toBe(false)
   })
 
   it('默认收起，点「详情」展开完整详情与 facts，再点收起', async () => {
     const api = makeSettingsApi()
     const wrapper = await mountSettings(api)
+    await openSection(wrapper, 'sensor')
 
     expect(wrapper.find('[data-test="health-details"]').attributes('aria-expanded')).toBe('false')
     expect(wrapper.find('[data-test="health-details"]').attributes('aria-controls')).toBe(
@@ -723,6 +758,7 @@ describe('SettingsView 设置页外壳（去 sticky、单处动作、展开详�
   it('同一页每种采集端动作只出现一次，旧状态卡动作已消失', async () => {
     const api = makeSettingsApi()
     const wrapper = await mountSettings(api)
+    await openSection(wrapper, 'sensor')
 
     // 收起时只留一个主行动按钮。
     expect(wrapper.findAll('[data-test="health-test-login"]')).toHaveLength(1)
@@ -756,6 +792,7 @@ describe('SettingsView 设置页外壳（去 sticky、单处动作、展开详�
       data: makeSensorStatus({ state: 'crashed', running: false, lastError: '进程意外退出' }),
     })
     const wrapper = await mountSettings(api)
+    await openSection(wrapper, 'sensor')
 
     expect(wrapper.findAll('[data-test="health-restart"]')).toHaveLength(1)
     expect(wrapper.findAll('[data-test="health-test-login"]')).toHaveLength(0)
@@ -786,6 +823,7 @@ describe('SettingsView 设置页外壳（去 sticky、单处动作、展开详�
   it('rail 底部状态与健康条共用同一套措辞', async () => {
     const api = makeSettingsApi()
     const wrapper = await mountSettings(api)
+    await openSection(wrapper, 'sensor')
 
     const stripTitle = wrapper.find('[data-test="health-strip"] .health-strip__title').text()
     const railLabel = wrapper.find('.rail__status strong').text()
@@ -796,9 +834,82 @@ describe('SettingsView 设置页外壳（去 sticky、单处动作、展开详�
   it('健康条不再重复分区标题「PC 采集端」作为 eyebrow', async () => {
     const api = makeSettingsApi()
     const wrapper = await mountSettings(api)
+    await openSection(wrapper, 'sensor')
 
     const strip = wrapper.find('[data-test="health-strip"]')
     expect(strip.text()).not.toContain('连接状态')
     expect(strip.text()).not.toContain('PC 采集端')
+  })
+})
+
+describe('SettingsView 左侧栏标签分页', () => {
+  it('初始只渲染「网络」这一页，其它分区不在 DOM 里', async () => {
+    const wrapper = await mountSettings(makeSettingsApi())
+
+    expect(wrapper.find('#section-network').exists()).toBe(true)
+    expect(wrapper.findAll('.settings-section')).toHaveLength(1)
+    for (const id of ['sensor', 'preview', 'startup', 'about', 'reset']) {
+      expect(wrapper.find(`#section-${id}`).exists()).toBe(false)
+    }
+    expect(wrapper.find('[data-test="nav-network"]').classes()).toContain('is-active')
+    expect(wrapper.find('[data-test="nav-network"]').attributes('aria-current')).toBe('page')
+  })
+
+  it('点左侧栏「PC 采集端」后只渲染该分区，网络页从 DOM 移除', async () => {
+    const wrapper = await mountSettings(makeSettingsApi())
+
+    await openSection(wrapper, 'sensor')
+
+    expect(wrapper.find('#section-sensor').exists()).toBe(true)
+    expect(wrapper.find('#section-network').exists()).toBe(false)
+    expect(wrapper.findAll('.settings-section')).toHaveLength(1)
+    expect(wrapper.find('[data-test="nav-sensor"]').classes()).toContain('is-active')
+    expect(wrapper.find('[data-test="nav-network"]').classes()).not.toContain('is-active')
+  })
+
+  it('六个标签各自只渲染自己的分区，并标记 aria-current', async () => {
+    const wrapper = await mountSettings(makeSettingsApi())
+    const sectionIds = ['network', 'sensor', 'preview', 'startup', 'about', 'reset'] as const
+
+    for (const id of sectionIds) {
+      await openSection(wrapper, id)
+      expect(wrapper.findAll('.settings-section')).toHaveLength(1)
+      expect(wrapper.find(`#section-${id}`).exists()).toBe(true)
+      expect(wrapper.find(`[data-test="nav-${id}"]`).attributes('aria-current')).toBe('page')
+    }
+  })
+
+  it('底栏只在「PC 采集端」分区出现', async () => {
+    const wrapper = await mountSettings(makeSettingsApi())
+
+    expect(wrapper.find('.settings-foot').exists()).toBe(false)
+    expect(wrapper.find('[data-test="save-all"]').exists()).toBe(false)
+
+    await openSection(wrapper, 'sensor')
+    expect(wrapper.find('.settings-foot').exists()).toBe(true)
+    expect(wrapper.find('[data-test="save-all"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="discard"]').exists()).toBe(true)
+
+    for (const id of ['network', 'preview', 'startup', 'about', 'reset'] as const) {
+      await openSection(wrapper, id)
+      expect(wrapper.find('.settings-foot').exists()).toBe(false)
+      expect(wrapper.find('[data-test="save-all"]').exists()).toBe(false)
+    }
+  })
+
+  it('切分区时把内容区滚回顶部，滚动容器不再触发高亮切换', async () => {
+    const wrapper = await mountSettings(makeSettingsApi())
+    const scroll = wrapper.find('.settings-scroll')
+    const element = scroll.element as HTMLElement
+
+    element.scrollTop = 240
+    await scroll.trigger('scroll')
+    await flushPromises()
+    expect(wrapper.find('[data-test="nav-network"]').classes()).toContain('is-active')
+
+    await openSection(wrapper, 'about')
+    expect(element.scrollTop).toBe(0)
+    expect(wrapper.find('[data-test="nav-network"]').classes()).not.toContain('is-active')
+    expect(wrapper.find('[data-test="nav-about"]').classes()).toContain('is-active')
   })
 })

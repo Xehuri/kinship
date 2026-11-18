@@ -74,6 +74,19 @@ const {
 /** 当前标签；默认「采集历史」。 */
 const activeTab = ref<PreviewTabKey>('history')
 
+/** 详情面板的子标签类型（与 PreviewDetailPane 的 initialTab 对应）。 */
+type PreviewDetailTabKey = 'text' | 'ocr' | 'elements'
+
+/**
+ * 进入「记录详情」时要定位的子标签：OCR 条目点「在详情中查看」传 'ocr'，
+ * 点采集历史行传 'text'。离开详情标签后复位，保证下次跳转仍是值变化。
+ */
+const detailInitialTab = ref<PreviewDetailTabKey>('text')
+
+watch(activeTab, (tab) => {
+  if (tab !== 'detail') detailInitialTab.value = 'text'
+})
+
 const lightboxOpen = ref(false)
 const lightboxFrameId = ref('')
 const lightboxLabel = ref('')
@@ -147,10 +160,27 @@ onBeforeUnmount(() => {
   configForm.dispose()
 })
 
-/** 点历史行：先选中该帧，再自动切到「记录详情」。 */
+/** 点历史行：先选中该帧，再自动切到「记录详情」并停在结构化文本子标签。 */
 function onHistorySelect(id: string): void {
+  detailInitialTab.value = 'text'
   activeTab.value = 'detail'
   void preview.selectFrame(id)
+}
+
+/**
+ * 点 OCR 条目的「在详情中查看」：选中该帧（关闭「跟随最新」并拉详情）、
+ * 切到「记录详情」，并让详情面板直接停在 OCR 子标签。
+ */
+function onOcrOpenDetail(id: string): void {
+  if (id.length === 0) return
+  detailInitialTab.value = 'ocr'
+  activeTab.value = 'detail'
+  void preview.selectFrame(id)
+}
+
+/** 详情面板里没有 OCR 内容时的引导按钮：切回「OCR 文本」标签。 */
+function onDetailOpenOcrList(): void {
+  activeTab.value = 'ocr'
 }
 
 function onDetailBack(): void {
@@ -265,10 +295,12 @@ function onKeydown(event: KeyboardEvent): void {
           :testing-uia="testingUia"
           :windows="windows"
           :windows-error="windowsError"
+          :initial-tab="detailInitialTab"
           @back="onDetailBack"
           @open-lightbox="openDetailLightbox"
           @read-uia="readUiaForWindow"
           @load-windows="preview.loadWindows"
+          @open-ocr-list="onDetailOpenOcrList"
         />
       </div>
 
@@ -284,6 +316,7 @@ function onKeydown(event: KeyboardEvent): void {
           :status="status"
           :history="history"
           :fetch-frame-detail="preview.fetchFrameDetail"
+          @open-detail="onOcrOpenDetail"
         />
       </div>
 

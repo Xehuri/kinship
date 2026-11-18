@@ -1,6 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref } from 'vue'
-import { ChevronDown, ChevronRight, CircleAlert, LoaderCircle, ScanLine } from 'lucide-vue-next'
+import {
+  ChevronDown,
+  ChevronRight,
+  CircleAlert,
+  ExternalLink,
+  LoaderCircle,
+  ScanLine,
+} from 'lucide-vue-next'
 import type { PreviewFrameDetail, PreviewOcr, PreviewStatus } from '../../../../shared/types'
 import { formatCount, formatDateTime } from '../../lib/format'
 import type { PreviewFrameFetch } from '../../composables/useDataPreview'
@@ -21,6 +28,11 @@ const props = defineProps<{
   status: PreviewStatus | null
   history: PreviewHistoryView | null
   fetchFrameDetail: (id: string) => Promise<PreviewFrameFetch>
+}>()
+
+const emit = defineEmits<{
+  /** 请求父组件切到「记录详情」并定位该帧的 OCR 子标签。 */
+  (event: 'open-detail', id: string): void
 }>()
 
 const expandedId = ref('')
@@ -222,17 +234,30 @@ async function toggle(id: string): Promise<void> {
               <span v-if="rowTruncated(item)" class="badge badge--warn">已截断</span>
             </span>
           </button>
-          <button
-            type="button"
-            class="link-btn preview-ocr__toggle"
-            data-test="preview-ocr-toggle"
-            :aria-label="expandedId === item.id ? '收起 OCR 全文' : '展开 OCR 全文'"
-            @click="toggle(item.id)"
-          >
-            <ChevronDown v-if="expandedId === item.id" :size="12" :stroke-width="2" aria-hidden="true" />
-            <ChevronRight v-else :size="12" :stroke-width="2" aria-hidden="true" />
-            {{ expandedId === item.id ? '收起' : '展开' }}
-          </button>
+          <div class="preview-ocr__actions">
+            <button
+              type="button"
+              class="link-btn preview-ocr__toggle"
+              data-test="preview-ocr-toggle"
+              :aria-label="expandedId === item.id ? '收起 OCR 全文' : '展开 OCR 全文'"
+              @click="toggle(item.id)"
+            >
+              <ChevronDown v-if="expandedId === item.id" :size="12" :stroke-width="2" aria-hidden="true" />
+              <ChevronRight v-else :size="12" :stroke-width="2" aria-hidden="true" />
+              {{ expandedId === item.id ? '收起' : '展开' }}
+            </button>
+            <button
+              type="button"
+              class="link-btn preview-ocr__open-detail"
+              data-test="preview-ocr-open-detail"
+              :data-frame-id="item.id"
+              :aria-label="`在记录详情里查看 ${formatClock(item.ts)} 这一帧的 OCR`"
+              @click="emit('open-detail', item.id)"
+            >
+              <ExternalLink :size="12" :stroke-width="2" aria-hidden="true" />
+              在详情中查看
+            </button>
+          </div>
         </div>
 
         <div v-if="expandedId === item.id" class="preview-ocr__expand">
@@ -443,6 +468,24 @@ async function toggle(id: string): Promise<void> {
   gap: 3px;
   padding: 4px 2px;
   color: var(--text-muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.preview-ocr__actions {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+
+.preview-ocr__open-detail {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 2px;
+  color: var(--accent);
   font-size: var(--text-xs);
   white-space: nowrap;
 }

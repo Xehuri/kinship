@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import {
   Accessibility,
   ArrowLeft,
@@ -37,24 +37,34 @@ import {
 
 type PreviewDetailTab = 'text' | 'ocr' | 'elements'
 
-const props = defineProps<{
-  detail: PreviewFrame | null
-  loading: boolean
-  error: string | null
-  emptyReason: 'no-selection' | 'no-frames'
-  screenDisabled: boolean
-  uiaTest: PreviewUiaSnapshot | null
-  uiaTestError: string | null
-  testingUia: boolean
-  windows: PreviewWindows | null
-  windowsError: string | null
-}>()
+const props = withDefaults(
+  defineProps<{
+    detail: PreviewFrame | null
+    loading: boolean
+    error: string | null
+    emptyReason: 'no-selection' | 'no-frames'
+    screenDisabled: boolean
+    uiaTest: PreviewUiaSnapshot | null
+    uiaTestError: string | null
+    testingUia: boolean
+    windows: PreviewWindows | null
+    windowsError: string | null
+    /**
+     * 进入详情时定位的子标签。父组件从 OCR 列表跳转时传 'ocr'，从历史列表
+     * 跳转时传 'text'；之后用户手动点子标签不再跟随。
+     */
+    initialTab?: PreviewDetailTab
+  }>(),
+  { initialTab: 'text' },
+)
 
 const emit = defineEmits<{
   (event: 'back'): void
   (event: 'open-lightbox'): void
   (event: 'read-uia', hwnd: number): void
   (event: 'load-windows'): void
+  /** 详情里没有 OCR 内容时，请求父组件切到「OCR 文本」标签。 */
+  (event: 'open-ocr-list'): void
 }>()
 
 const COUNTDOWN_SECONDS = 3
@@ -62,6 +72,19 @@ const UIA_TEST_NODE_LIMIT = 20
 const WINDOW_OPTION_LIMIT = 20
 
 const tab = ref<PreviewDetailTab>('text')
+
+/**
+ * 父组件指定初始子标签（从 OCR 列表直达时为 'ocr'，从历史列表跳转时为
+ * 'text'）。只在 prop 变化时生效；用户手动点子标签后不会再被覆盖。
+ */
+watch(
+  () => props.initialTab,
+  (next) => {
+    tab.value = next
+  },
+  { immediate: true },
+)
+
 const countdown = ref(0)
 const windowOpen = ref(false)
 let countdownTimer: ReturnType<typeof setInterval> | null = null
@@ -78,6 +101,12 @@ const ocrText = computed(() => {
   if (current === null || current.ocr === null) return ''
   return typeof current.ocr.text === 'string' ? current.ocr.text : ''
 })
+const ocrEngineLabel = computed(() => {
+  const ocr = props.detail?.ocr ?? null
+  if (ocr === null) return '未知'
+  return ocr.engine.trim().length > 0 ? ocr.engine : '未知'
+})
+const ocrElapsedMs = computed(() => props.detail?.ocr?.ms ?? 0)
 const elements = computed(() => (props.detail === null ? [] : frameElements(props.detail)))
 const detailUia = computed(() => props.detail?.uia ?? null)
 
@@ -336,13 +365,33 @@ onBeforeUnmount(stopCountdown)
             >
               {{ truncateText(ocrText, 4000) }}
             </p>
-            <p v-else class="preview-empty" data-test="preview-detail-ocr-empty">
-              该帧 OCR 没有识别到文字
-            </p>
+            <div v-else class="preview-detail__ocr-empty" data-test="preview-detail-ocr-empty">
+              <p class="preview-detail__ocr-empty-reason" data-test="preview-detail-ocr-empty-reason">
+                该帧 OCR 没有识别到文字（引擎 {{ ocrEngineLabel }}，耗时 {{ formatCount(ocrElapsedMs) }} ms）。
+              </p>
+              <button
+                type="button"
+                class="btn btn--sm"
+                data-test="preview-detail-open-ocr-list"
+                @click="emit('open-ocr-list')"
+              >
+                去 OCR 文本列表
+              </button>
+            </div>
           </template>
-          <p v-else class="preview-empty" data-test="preview-detail-ocr-empty">
-            该帧没有 OCR 数据
-          </p>
+          <div v-else class="preview-detail__ocr-empty" data-test="preview-detail-ocr-empty">
+            <p class="preview-detail__ocr-empty-reason" data-test="preview-detail-ocr-empty-reason">
+              该帧没有 OCR 数据。可访问性树文本已经够用时引擎会跳过 OCR；可以到「OCR 文本」标签看命中 OCR 的其它帧。
+            </p>
+            <button
+              type="button"
+              class="btn btn--sm"
+              data-test="preview-detail-open-ocr-list"
+              @click="emit('open-ocr-list')"
+            >
+              去 OCR 文本列表
+            </button>
+          </div>
         </div>
 
         <div
@@ -763,6 +812,23 @@ onBeforeUnmount(stopCountdown)
   margin: 0 0 6px;
   color: var(--text-faint);
   font-size: var(--text-xs);
+}
+
+.preview-detail__ocr-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.preview-detail__ocr-empty-reason {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  line-height: 1.7;
 }
 
 .preview-elements {

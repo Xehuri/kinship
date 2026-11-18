@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import type { Component } from 'vue'
 import {
   ArrowLeft,
@@ -60,9 +60,6 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'reset', label: '重置', icon: ShieldAlert },
 ]
 
-const NAV_ACTIVATION_OFFSET = 120
-const NAV_UNLOCK_DELAY_MS = 150
-
 const api = useDesktopApi()
 const toast = useToast()
 const { bootstrap, error: bootstrapError, reload } = useBootstrap()
@@ -73,9 +70,9 @@ const {
   refresh: refreshSensorStatus,
 } = useSensorStatus()
 
+/** 当前分区；左侧栏即标签栏，一次只渲染这一个分区。 */
 const activeSection = ref<SectionId>('network')
-let navLocked = false
-let navUnlockTimer: ReturnType<typeof setTimeout> | null = null
+const scrollArea = ref<HTMLElement | null>(null)
 const networkState = ref<NetworkStateView>({ config: { layers: [] }, statuses: [] })
 const networkFallbackError = ref<string | null>(null)
 const networkLoaded = ref(false)
@@ -222,57 +219,13 @@ const electronVersion = computed(() => bootstrap.value?.electronVersion ?? '未�
 const platform = computed(() => platformLabel(bootstrap.value?.platform ?? ''))
 const chromium = chromiumVersion()
 
+/** 切换分区：只换渲染的页面，并把内容区滚回顶部。 */
 function jumpTo(id: SectionId): void {
   activeSection.value = id
-  navLocked = true
-  if (navUnlockTimer !== null) {
-    clearTimeout(navUnlockTimer)
-    navUnlockTimer = null
-  }
   void nextTick(() => {
-    const element = document.getElementById(`section-${id}`)
-    if (element && typeof element.scrollIntoView === 'function') {
-      element.scrollIntoView({ behavior: 'smooth', block: 'start' })
-    }
+    if (scrollArea.value !== null) scrollArea.value.scrollTop = 0
   })
 }
-
-function releaseNavLockSoon(): void {
-  if (navUnlockTimer !== null) clearTimeout(navUnlockTimer)
-  navUnlockTimer = setTimeout(() => {
-    navLocked = false
-    navUnlockTimer = null
-  }, NAV_UNLOCK_DELAY_MS)
-}
-
-function onSettingsScroll(event: Event): void {
-  const container = event.currentTarget
-  if (!(container instanceof HTMLElement)) return
-  if (navLocked) {
-    releaseNavLockSoon()
-    return
-  }
-  const containerTop = container.getBoundingClientRect().top
-  if (container.scrollTop + container.clientHeight >= container.scrollHeight - 2) {
-    activeSection.value = NAV_ITEMS[NAV_ITEMS.length - 1]?.id ?? 'network'
-    return
-  }
-  const activationLine = containerTop + NAV_ACTIVATION_OFFSET
-  let current: SectionId = 'network'
-  for (const item of NAV_ITEMS) {
-    const section = document.getElementById(`section-${item.id}`)
-    if (!section) continue
-    if (section.getBoundingClientRect().top <= activationLine) current = item.id
-  }
-  activeSection.value = current
-}
-
-onBeforeUnmount(() => {
-  if (navUnlockTimer !== null) {
-    clearTimeout(navUnlockTimer)
-    navUnlockTimer = null
-  }
-})
 
 async function updateWindowPreference(
   key: keyof WindowPreferences,
@@ -510,7 +463,7 @@ async function backToMain(): Promise<void> {
         </div>
       </header>
 
-      <div class="settings-scroll" @scroll.passive="onSettingsScroll">
+      <div ref="scrollArea" class="settings-scroll">
         <div class="settings-content" :class="{ 'settings-content--wide': activeSection === 'preview' }">
           <div v-if="bootstrapError" class="notice notice--warning" role="alert">
             <TriangleAlert :size="15" :stroke-width="2" />
@@ -521,7 +474,12 @@ async function backToMain(): Promise<void> {
             </div>
           </div>
 
-          <section id="section-network" class="settings-section" aria-labelledby="network-title">
+          <section
+            v-if="activeSection === 'network'"
+            id="section-network"
+            class="settings-section"
+            aria-labelledby="network-title"
+          >
             <div class="section-heading">
               <h2 id="network-title">网络</h2>
               <p>有序网络层，第一个健康的层同时用于网页与 PC 采集端。</p>
@@ -585,7 +543,12 @@ async function backToMain(): Promise<void> {
             </div>
           </section>
 
-          <section id="section-sensor" class="settings-section" aria-labelledby="sensor-title">
+          <section
+            v-if="activeSection === 'sensor'"
+            id="section-sensor"
+            class="settings-section"
+            aria-labelledby="sensor-title"
+          >
             <div class="section-heading">
               <h2 id="sensor-title">PC 采集端</h2>
               <p>采集前台窗口、空闲与锁屏状态，并通过当前网络层上报。</p>
@@ -628,7 +591,12 @@ async function backToMain(): Promise<void> {
             </div>
           </section>
 
-          <section id="section-preview" class="settings-section" aria-labelledby="preview-title">
+          <section
+            v-if="activeSection === 'preview'"
+            id="section-preview"
+            class="settings-section"
+            aria-labelledby="preview-title"
+          >
             <div class="section-heading">
               <h2 id="preview-title">数据预览</h2>
               <p>
@@ -644,7 +612,12 @@ async function backToMain(): Promise<void> {
             </div>
           </section>
 
-          <section id="section-startup" class="settings-section" aria-labelledby="startup-title">
+          <section
+            v-if="activeSection === 'startup'"
+            id="section-startup"
+            class="settings-section"
+            aria-labelledby="startup-title"
+          >
             <div class="section-heading">
               <h2 id="startup-title">启动与行为</h2>
               <p>修改立即保存。关闭窗口时保留后台采集，或跟随 Windows 登录自动启动。</p>
@@ -684,7 +657,12 @@ async function backToMain(): Promise<void> {
             </div>
           </section>
 
-          <section id="section-about" class="settings-section" aria-labelledby="about-title">
+          <section
+            v-if="activeSection === 'about'"
+            id="section-about"
+            class="settings-section"
+            aria-labelledby="about-title"
+          >
             <div class="section-heading">
               <h2 id="about-title">关于</h2>
               <p>Kinship Desktop 的版本与运行环境信息。</p>
@@ -711,7 +689,12 @@ async function backToMain(): Promise<void> {
             </div>
           </section>
 
-          <section id="section-reset" class="settings-section" aria-labelledby="reset-title">
+          <section
+            v-if="activeSection === 'reset'"
+            id="section-reset"
+            class="settings-section"
+            aria-labelledby="reset-title"
+          >
             <div class="section-heading">
               <h2 id="reset-title">重置</h2>
               <p>清除本机保存的桌面参数，并回到首次启动设置。</p>
@@ -763,7 +746,7 @@ async function backToMain(): Promise<void> {
         </div>
       </div>
 
-      <footer class="settings-foot">
+      <footer v-if="activeSection === 'sensor'" class="settings-foot">
         <p class="settings-foot__note">
           PC 采集端设置在保存后写入本机。网络层与启动行为修改后立即保存。
         </p>
