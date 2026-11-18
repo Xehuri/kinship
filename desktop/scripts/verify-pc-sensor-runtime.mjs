@@ -106,7 +106,9 @@ function main() {
   const appBytes = treeSize(appDir);
   const mib = 1024 * 1024;
   check(runtimeBytes >= 35 * mib, `Runtime is too small: ${(runtimeBytes / mib).toFixed(1)} MiB`);
-  check(runtimeBytes <= 80 * mib, `Runtime is too large: ${(runtimeBytes / mib).toFixed(1)} MiB`);
+  // 上限 110 MiB：winsdk（Windows.Media.Ocr，单文件 _winrt.pyd 约 42 MiB）为本地
+  // 数据预览的系统 OCR 提供离线识别能力，是唯一的大体积新增依赖。
+  check(runtimeBytes <= 110 * mib, `Runtime is too large: ${(runtimeBytes / mib).toFixed(1)} MiB`);
   check(appBytes < 5 * mib, `App source is too large: ${(appBytes / mib).toFixed(1)} MiB`);
 
   const pthPath = path.join(runtimeDir, "python311._pth");

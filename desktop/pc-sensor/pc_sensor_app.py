@@ -36,11 +36,18 @@ from typing import Any
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import Response
 
 # 作为入口脚本运行时，脚本目录在 sys.path 上，pc_sensor 为同级包
 from pc_sensor import SensorManager, get_foreground_window, default_device_name  # pyright: ignore[reportImplicitRelativeImport]
 from pc_sensor import pairing  # pyright: ignore[reportImplicitRelativeImport]
 from pc_sensor.transport import CandidateError  # pyright: ignore[reportImplicitRelativeImport]
+
+# 本地数据预览（零上传、只存本机内存）：导入失败不得阻断采集端启动
+try:
+    from pc_sensor.preview.service import PreviewService  # pyright: ignore[reportImplicitRelativeImport]
+except Exception:  # noqa: BLE001 - 预览模块异常时降级为不可用
+    PreviewService = None  # type: ignore[assignment]
 
 try:
     import winreg
@@ -926,6 +933,156 @@ async def shutdown_service():
 
 
 # ============================================================
+# 本地数据预览（零上传：数据只存本机内存，配置只写 preview_config.json）
+# ============================================================
+
+_preview_service: Any = None
+
+
+def get_preview_service() -> Any:
+    """获取本地数据预览服务单例（首次调用时创建，不自动启动调度循环）。"""
+    global _preview_service
+    if _preview_service is None:
+        if PreviewService is None:
+            raise RuntimeError("本地数据预览模块不可用")
+        _preview_service = PreviewService(
+            os.path.join(DATA_DIR, "preview_config.json")
+        )
+    return _preview_service
+
+
+def set_preview_service(service: Any | None) -> None:
+    """注入本地数据预览服务（测试用）；传 None 清除单例。"""
+    global _preview_service
+    _preview_service = service
+
+
+def _safe_start_preview() -> None:
+    """启动本地数据预览服务；任何失败只告警，不影响采集与上报。"""
+    try:
+        get_preview_service().start()
+        logger.info("本地数据预览服务已启动（零上传，仅本机内存）")
+    except Exception as e:  # noqa: BLE001 - 预览失败绝不影响采集端
+        logger.warning("启动本地数据预览服务失败（不影响采集）: %s", e)
+
+
+def _safe_stop_preview() -> None:
+    """停止本地数据预览服务；任何失败只告警。"""
+    service = _preview_service
+    if service is None:
+        return
+    try:
+        service.stop()
+    except Exception as e:  # noqa: BLE001 - 停止失败不影响退出
+        logger.warning("停止本地数据预览服务异常: %s", e)
+
+
+@app.get("/pc-sensor/preview/status")
+def get_preview_status():
+    """本地数据预览状态（需 token；数据仅存本机内存，不上传）。"""
+    try:
+        return get_preview_service().status()
+    except Exception as e:  # noqa: BLE001 - 预览接口内部错误一律 HTTP 200
+        logger.warning("读取本地预览状态失败: %s", e)
+        return {"ok": False, "error": str(e)}
+
+
+@app.post("/pc-sensor/preview/config")
+def update_preview_config(data: dict[str, Any]):
+    """更新本地数据预览配置（需 token）；返回 success 与最新状态。"""
+    try:
+        service = get_preview_service()
+        config_snapshot = service.update_config(data)
+        if config_snapshot.get("enabled"):
+            service.start()
+        else:
+            service.stop()
+        return {"success": True, "status": service.status()}
+    except Exception as e:  # noqa: BLE001
+        logger.warning("更新本地预览配置失败: %s", e)
+        return {"ok": False, "error": str(e)}
+
+
+@app.get("/pc-sensor/preview/frames")
+def get_preview_frames(limit: int = 12):
+    """最近的预览帧（需 token；含缩略图与 OCR 文本，不含全图）。"""
+    try:
+        return get_preview_service().frames(limit)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("读取本地预览帧失败: %s", e)
+        return {"ok": False, "error": str(e)}
+
+
+@app.get("/pc-sensor/preview/frame/{frame_id}")
+def get_preview_frame_image(frame_id: str):
+    """预览帧全图（需 token）；帧不存在或已被淘汰时返回 404。"""
+    try:
+        service = get_preview_service()
+        jpeg = service.frame_image(frame_id)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("读取本地预览全图失败: %s", e)
+        return {"ok": False, "error": str(e)}
+    if not jpeg:
+        return JSONResponse(
+            status_code=404,
+            content={"ok": False, "error": "预览帧不存在或已被淘汰"},
+        )
+    return Response(content=jpeg, media_type="image/jpeg")
+
+
+@app.get("/pc-sensor/preview/apps")
+def get_preview_apps(limit: int = 50):
+    """前台应用时间线（需 token）。"""
+    try:
+        return get_preview_service().apps(limit)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("读取本地预览应用时间线失败: %s", e)
+        return {"ok": False, "error": str(e)}
+
+
+@app.get("/pc-sensor/preview/clipboard")
+def get_preview_clipboard(limit: int = 20):
+    """剪贴板记录（需 token；默认关闭时 items 为空）。"""
+    try:
+        return get_preview_service().clipboard(limit)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("读取本地预览剪贴板失败: %s", e)
+        return {"ok": False, "error": str(e)}
+
+
+@app.get("/pc-sensor/preview/activity")
+def get_preview_activity(minutes: int = 30):
+    """输入活跃度分钟桶（需 token）。"""
+    try:
+        return get_preview_service().activity(minutes)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("读取本地预览活跃度失败: %s", e)
+        return {"ok": False, "error": str(e)}
+
+
+@app.get("/pc-sensor/preview/export")
+def export_preview_data():
+    """导出预览快照（需 token；手动触发，仅本次响应，不落盘、不上传）。"""
+    try:
+        service = get_preview_service()
+        agent_id = load_device_identity()[0]
+        payload = service.export(agent_id=agent_id, version=VERSION)
+        timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        filename = f"kinship-preview-{timestamp}.json"
+        body = json.dumps(payload, ensure_ascii=False)
+        return Response(
+            content=body.encode("utf-8"),
+            media_type="application/json",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+            },
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.warning("导出本地预览数据失败: %s", e)
+        return {"ok": False, "error": str(e)}
+
+
+# ============================================================
 # uvicorn Server 实例（由子线程运行）
 # ============================================================
 
@@ -1303,6 +1460,9 @@ def main() -> int:
     # 3. 按配置启动采集器（后台线程，登录可能阻塞）
     _spawn(_safe_start_manager)
 
+    # 3a. 本地数据预览服务（零上传；启动失败只告警，不影响采集与上报）
+    _safe_start_preview()
+
     # 3b. 父进程看门狗（托盘 / 无托盘模式均生效）
     if parent_pid:
         threading.Thread(
@@ -1335,6 +1495,10 @@ def main() -> int:
             get_manager().stop()
         except Exception as e:  # noqa: BLE001
             logger.warning("停止采集器异常: %s", e)
+        try:
+            _safe_stop_preview()
+        except Exception as e:  # noqa: BLE001
+            logger.warning("停止本地数据预览服务异常: %s", e)
         try:
             server.should_exit = True
         except Exception:  # noqa: BLE001
@@ -1370,6 +1534,10 @@ def main() -> int:
         get_manager().stop()
     except Exception as e:  # noqa: BLE001
         logger.warning("停止采集器异常: %s", e)
+    try:
+        _safe_stop_preview()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("停止本地数据预览服务异常: %s", e)
     try:
         server.should_exit = True
     except Exception:  # noqa: BLE001

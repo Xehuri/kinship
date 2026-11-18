@@ -14,3 +14,10 @@ Pillow>=10.0.0
 
 # 系统信息 / 进程检测（前台窗口进程名、锁屏检测）
 psutil>=5.9.0
+
+# 屏幕采集（本地数据预览，零上传；缺失时回退 Pillow ImageGrab）
+mss>=10.0.0
+
+# Windows 系统 OCR（Windows.Media.Ocr，本地数据预览用；仅 Windows 安装）
+# 缺失时自动降级到 tesseract 命令或「OCR 未接入」，不影响其他功能
+winsdk>=1.0.0b10; sys_platform == "win32"
