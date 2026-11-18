@@ -6,6 +6,16 @@ Kinship / 知己文字品牌批（2026-10-24）：产品名、作者名与公开
 
 ### 新增
 
+- **数据预览升级：UI Automation 结构化文本 + 可切换 OCR + 事件驱动采集（2026-11-18）**：按 screenpipe 的采集思路重做本机预览——不按固定帧率录屏，而是事件触发采样；像素只是证据，真正给 AI 用的是同一时刻从操作系统读到的结构化文本。
+  - UI Automation（新增 `desktop/pc-sensor/pc_sensor/preview/uia.py`）：读焦点窗口的应用名 / 窗口标题 / URL / 元素树（role/name/value/rect/depth）与拼接文本 hash；只读、不点击、不注入。每次读取在独立工作线程 + 1.5 秒超时隔离（超时只丢这一帧、worker 标 stale、下次重建）。三条安全线：`sys.stdout` 改道（`uiautomation` 会往 stdout 打字，脏行会破坏 stdio 协议）、`Logger.SetLogFile("")`（不在工作目录留 `@AutomationLog.txt`）、`comtypes.client.gen_dir = None`（不写磁盘代码缓存）。非 Windows 明确显示「UI Automation 仅 Windows 支持」。
+  - 可切换 OCR（重写 `desktop/pc-sensor/pc_sensor/preview/ocr.py`）：`auto` / `winsdk` / `tesseract` / `rapidocr` / `off` 五档，状态里逐项给出可用性与中文原因；**选定具体引擎时不静默回退**。tesseract 默认 `--psm 3` + 2 倍灰度放大（本机 13–15px 中文界面文本相似度 0.647 → 0.835）；新增 RapidOCR（PP-OCRv4 + ONNX Runtime，离线、随安装包分发）。OCR 输入从「1280 宽 JPEG 全屏」改成「焦点窗口裁剪 + 原生分辨率」，并加像素指纹缓存与 8 秒最小间隔限流。
+  - 事件驱动采集（重写 `desktop/pc-sensor/pc_sensor/preview/service.py`）：触发源为应用切换 / 窗口焦点 / 剪贴板 / 输入停顿 / 画面变化（3 秒 64×36 灰度探针）/ 空闲兜底 / 手动；硬检查点（app_switch、window_focus、clipboard、idle、manual）不受最小间隔限制、不参与去重，软触发（typing_pause、visual_change）受 3 秒去抖；同帧配对（采集前后焦点不一致则丢弃文本并标 `aligned=false`）；内容去重（软触发文本 hash 相同不写新帧，事件挂到上一帧并累加 `deduped_hits`）；`privacy.skip_processes` 命中整帧跳过（不采像素也不采文本）。
+  - 桌面端：设置页「数据预览」新增 UI Automation 状态卡与「测试读取 UIA」按钮（一键诊断：app/title/url/元素数/耗时/失败原因 + 前 20 个节点，纯文本展示）、OCR 引擎下拉（选项与不可用原因来自引擎，不前端硬编码）、帧上的触发原因与文本来源徽标、`aligned=false` 提示、合并次数、结构化文本全文与元素表（最多 40 行）、`sources.uia` 开关、采集模式与「最小间隔 / 空闲兜底间隔」输入；新增通道 `axeuh:preview:uia-test`（`register()` sender-guard，独立 20 秒超时，因为读树需要 1–8 秒）。
+  - 协议与打包：新增 `preview.uia.test`；`preview.status` / `preview.frames` / `preview_config.json` 按 v2 契约扩展（旧配置自动合并默认值，缺字段一律容忍）；运行时常驻从 75.5 MiB 升到 **295.1 MiB**（新增 comtypes/uiautomation 约 1.8 MiB + RapidOCR 全家桶约 215 MiB），`verify-pc-sensor-runtime.mjs` 上限 110 → 340 MiB，并新增 UIA DLL / ONNX Runtime / 模型文件 / `cv2.pyd` 必需资源断言（18 个 wheel）。
+  - 验证：pc-sensor `pytest` **352 passed / 8 skipped**（新增 130：uia 30、ocr 69、触发器 34）；桌面 `npm run typecheck` 通过、`vitest` **448 条**（+30）、`xvfb-run playwright` **18 passed / 2 skipped**（skip 需真实后端）；真实面用 Linux 下真引擎 + 真 `mss` + 真 tesseract 跑通 stdio 全链路（ready / ping / status / uia.test / 采集 2 帧 OCR 465 字符 / 计数 / 优雅退出，stderr 为空），再用随安装包版本的依赖真跑 RapidOCR 得到 429 字符近乎无误的中文（4.1 秒/帧，第二帧命中像素缓存）；Windows 二进制侧用 Wine 验证运行时 Python 3.11.9 + comtypes 1.5.0 + uiautomation 2.0.29 可导入、`ControlFromHandle` 可调用。
+  - 已知限制：Wine 的 `UIAutomationCore` 类型库是桩实现（`comtypes.client.GetModule` 断言失败，主线程同样失败，与线程模型无关），因此**可访问性树真实读取必须在真 Windows 上复核**（界面「测试读取 UIA」按钮就是为此准备）；RapidOCR 在本机 CPU 上约 1.8–4.1 秒/帧，靠「UIA 优先 + 8 秒限流 + 像素缓存」控制开销。
+  - 提交：`7b0f9b1`（引擎）、`16235cb`（桌面端），文档随本提交。
+
 - **PC 采集端并入桌面端：stdio JSON-RPC + 设置页数据预览（2026-11-18）**：按“桌面端单应用”重构——采集引擎作为桌面端内置子进程，双方改用 stdin/stdout 行分隔 JSON-RPC，**彻底放弃本机 HTTP 与 `pc_config` 网页**；数据预览做成桌面设置页分区，独立采集端 exe/托盘/网页退役。
   - 引擎：新增 `desktop/pc-sensor/pc_sensor/ipc.py`（方法分发、`ready`/`status` 事件、16 MiB 单行上限、EOF 优雅退出、错误码 `unknown_method/invalid_params/internal`）；`pc_sensor_app.py` 只保留 `--stdio`（`--data-dir`、`--parent-pid`），删除 FastAPI/uvicorn/中间件/CSP/静态页/托盘/开机自启/`agent_token`；`config.json` 只保留 `instance_id`。
   - 瘦身：运行时常驻从 85.5 MiB 降到 **75.5 MiB**（wheel 从 19 个减到 4 个：Pillow/psutil/mss/winsdk），`verify-pc-sensor-runtime.mjs` 同步删除 chart/托盘资产检查、下限 30 MiB；`stage-pc-sensor-runtime.mjs` 只复制 `app` 源码。
