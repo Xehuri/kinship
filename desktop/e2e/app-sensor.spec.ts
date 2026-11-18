@@ -725,6 +725,10 @@ test('settings render the data preview section with history, detail and UIA targ
     )
     expect(skipReason).toContain('本帧未跑 OCR')
     expect(skipReason).toContain('文本已够用')
+    mkdirSync(ARTIFACTS_DIR, { recursive: true })
+    await settings.screenshot(
+      join(ARTIFACTS_DIR, `settings-preview-ocr-skip-${Date.now()}.png`),
+    )
     await settings.click('[data-test="preview-detail-open-ocr-list"]')
     await settings.waitForSelector('[data-test="preview-panel-ocr"]', 10_000)
 
@@ -755,6 +759,11 @@ test('settings render the data preview section with history, detail and UIA targ
     await settings.click('[data-test="preview-tab-settings"]')
     await settings.waitForSelector('[data-test="preview-panel-settings"]')
     await sleep(250)
+    // 把「OCR 触发条件」分组滚进视口再截图（证据：四项控件 + 提示文案）
+    await settings.evaluate(
+      `document.querySelector('[data-test="preview-ocr-trigger-mode"]')?.scrollIntoView({ block: 'center', behavior: 'instant' })`,
+    )
+    await sleep(300)
     await settings.screenshot(join(ARTIFACTS_DIR, `settings-preview-settings-${stamp}.png`))
   } finally {
     await desktop.close()
