@@ -8,7 +8,6 @@ import { fileURLToPath } from "node:url";
 import {
   acquireWheel,
   computeSourceSha,
-  copyAppSource,
   ensurePythonZip,
   fail,
   installWheels,
@@ -17,6 +16,7 @@ import {
   readRequirementSpecs,
   run,
   treeSize,
+  walkFiles,
 } from "./lib/pc-sensor-runtime.mjs";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
@@ -36,8 +36,24 @@ const seedRoot = process.env.PC_SENSOR_RUNTIME_SEED_DIR || "/tmp/pc-runtime-test
 const APP_VERSION = "2.1.0";
 const PTH_LINES = ["python311.zip", ".", "Lib\\site-packages", "..\\app", "import site"];
 
+// 只复制引擎源码：stdio 引擎不再有 static/ 与 assets/（网页与托盘图标已退役）
+function copyAppSource(sourceRoot, appOut) {
+  fs.mkdirSync(path.join(appOut, "pc_sensor"), { recursive: true });
+  fs.copyFileSync(path.join(sourceRoot, "pc_sensor_app.py"), path.join(appOut, "pc_sensor_app.py"));
+  for (const file of walkFiles(path.join(sourceRoot, "pc_sensor"))) {
+    if (!file.endsWith(".py") || file.split(path.sep).includes("__pycache__")) continue;
+    const dest = path.join(
+      appOut,
+      "pc_sensor",
+      path.relative(path.join(sourceRoot, "pc_sensor"), file),
+    );
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.copyFileSync(file, dest);
+  }
+}
+
 function main() {
-  for (const required of ["pc_sensor_app.py", "pc_sensor", "static", "assets"]) {
+  for (const required of ["pc_sensor_app.py", "pc_sensor"]) {
     if (!fs.existsSync(path.join(sourceRoot, required))) fail(`Missing PC sensor source: ${required}`);
   }
   fs.mkdirSync(wheelCacheDir, { recursive: true });
@@ -58,9 +74,7 @@ function main() {
   installWheels({ runtimeOut, sitePackages, wheels });
 
   console.log("Copying PC sensor source");
-  copyAppSource({ sourceRoot, appOut });
-  const trayIcon = path.join(appOut, "assets", "tray-icon-64.png");
-  if (!fs.existsSync(trayIcon)) fail("Missing staged tray icon: app/assets/tray-icon-64.png");
+  copyAppSource(sourceRoot, appOut);
 
   const appVersionSource = fs.readFileSync(path.join(appOut, "pc_sensor_app.py"), "utf8");
   const versionMatch = /^VERSION\s*=\s*"([^"]+)"/m.exec(appVersionSource);

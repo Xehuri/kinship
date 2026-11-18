@@ -8,9 +8,7 @@ from email.message import Message
 from urllib.error import HTTPError, URLError
 
 import pytest
-from fastapi.testclient import TestClient
 
-import pc_sensor_app
 from pc_sensor import pairing, secret_store
 from pc_sensor.manager import ENCRYPTED_TOKEN_KEY, SensorManager
 
@@ -224,98 +222,3 @@ def test_plaintext_backend_token_still_supported(tmp_path, monkeypatch):
     assert ENCRYPTED_TOKEN_KEY not in saved
 
 
-# ============ 本地 HTTP 接口 ============
-
-VALID_TOKEN = "unit-test-pairing-token-0123456789"
-
-
-class _FakeManager:
-    def __init__(self):
-        self.config = {
-            "agent_id": "pc-1",
-            "agent_name": "Test PC",
-            "server_url": "https://server.example:8768",
-            "ssl_verify": True,
-            "ssl_ca_file": "",
-            "backend_token": "******",
-            "endpoint_candidates": [],
-        }
-        self.calls: list[tuple[dict, bool]] = []
-
-    def update_config(self, updates, *, encrypt_backend_token=False):
-        self.calls.append((dict(updates), encrypt_backend_token))
-        self.config.update(updates)
-        result = dict(self.config)
-        if result.get("backend_token"):
-            result["backend_token"] = "******"
-        return result
-
-
-def _client(monkeypatch) -> TestClient:
-    monkeypatch.setattr(pc_sensor_app, "AGENT_TOKEN", VALID_TOKEN)
-    return TestClient(pc_sensor_app.app)
-
-
-def _auth() -> dict[str, str]:
-    return {"Authorization": f"Bearer {VALID_TOKEN}"}
-
-
-def test_pair_endpoint_requires_bearer_token(monkeypatch):
-    client = _client(monkeypatch)
-    response = client.post("/pc-sensor/pair", json={"pairing_code": "12345678"})
-    assert response.status_code == 401
-
-
-def test_pair_endpoint_updates_config_and_masks_token(monkeypatch):
-    fake = _FakeManager()
-    monkeypatch.setattr(pc_sensor_app, "_pc_sensor_manager", fake)
-    monkeypatch.setattr(
-        pc_sensor_app.pairing,
-        "enroll",
-        lambda **kwargs: {
-            "device_id": "pc-1",
-            "device_token": "device-token-secret",
-            "signal_url": "wss://signal.example",
-            "endpoints": {"frp": "https://frp.example:8768", "ipv6": "https://home.example:23443"},
-        },
-    )
-    client = _client(monkeypatch)
-
-    response = client.post(
-        "/pc-sensor/pair",
-        json={"pairing_code": "12345678", "server_url": "https://server.example:8768"},
-        headers=_auth(),
-    )
-
-    assert response.status_code == 200
-    body = response.json()
-    assert body["success"] is True
-    assert body["config"]["backend_token"] == "******"
-    assert "device-token-secret" not in response.text
-
-    updates, encrypt_flag = fake.calls[0]
-    assert encrypt_flag is True
-    assert updates["backend_token"] == "device-token-secret"
-    assert updates["server_url"] == "https://server.example:8768"
-    assert [entry["name"] for entry in updates["endpoint_candidates"]] == ["ipv6", "frp"]
-
-
-def test_pair_endpoint_reports_pairing_error(monkeypatch):
-    fake = _FakeManager()
-    monkeypatch.setattr(pc_sensor_app, "_pc_sensor_manager", fake)
-
-    def fail_enroll(**kwargs):
-        raise pairing.PairingError("配对失败（HTTP 400）")
-
-    monkeypatch.setattr(pc_sensor_app.pairing, "enroll", fail_enroll)
-    client = _client(monkeypatch)
-
-    response = client.post(
-        "/pc-sensor/pair",
-        json={"pairing_code": "12345678", "server_url": "https://server.example:8768"},
-        headers=_auth(),
-    )
-
-    assert response.status_code == 400
-    assert response.json()["detail"] == "配对失败（HTTP 400）"
-    assert fake.calls == []

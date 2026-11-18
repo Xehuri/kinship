@@ -1,29 +1,20 @@
 # -*- coding: utf-8 -*-
-"""PC-M9：桌面内嵌模式（无托盘 / 数据目录 / 静态资源 / 关闭）。"""
+"""PC-M9：stdio 引擎形态（进程参数、数据目录、导入安全、退出契约）。"""
 
 import json
 import os
+import queue
 import subprocess
 import sys
-from types import SimpleNamespace
+import threading
+import time
 
 import pytest
-from fastapi.testclient import TestClient
 
 import pc_sensor_app
 from pc_sensor import idle_tracker, window_tracker
 
 PC_SENSOR_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-VALID_TOKEN = "unit-test-desktop-mode-token-0123456789"
-
-
-def _client(monkeypatch) -> TestClient:
-    monkeypatch.setattr(pc_sensor_app, "AGENT_TOKEN", VALID_TOKEN)
-    return TestClient(pc_sensor_app.app)
-
-
-def _auth() -> dict[str, str]:
-    return {"Authorization": f"Bearer {VALID_TOKEN}"}
 
 
 def _subprocess_env(tmp_path) -> dict[str, str]:
@@ -33,6 +24,47 @@ def _subprocess_env(tmp_path) -> dict[str, str]:
     env["PC_SENSOR_DATA_DIR"] = str(tmp_path / "data")
     env["PYTHONPATH"] = PC_SENSOR_DIR + os.pathsep + env.get("PYTHONPATH", "")
     return env
+
+
+def _start_reader(stream):
+    """把子进程的 stdout 逐行收集到队列（避免 readline 阻塞测试）。"""
+    lines: "queue.Queue[str]" = queue.Queue()
+
+    def _run() -> None:
+        for raw in iter(stream.readline, b""):
+            lines.put(raw.decode("utf-8", "replace").strip())
+
+    threading.Thread(target=_run, daemon=True).start()
+    return lines
+
+
+def _next_json(lines, timeout: float = 15.0) -> dict:
+    """读取下一条 JSON 输出；非 JSON 行忽略。"""
+    deadline = time.monotonic() + timeout
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise AssertionError("等待引擎输出超时")
+        try:
+            raw = lines.get(timeout=remaining)
+        except queue.Empty:
+            raise AssertionError("等待引擎输出超时") from None
+        try:
+            return json.loads(raw)
+        except ValueError:
+            continue
+
+
+def _await_response(lines, request_id: int, timeout: float = 15.0) -> dict:
+    """跳过中间的事件，直到收到指定 id 的响应。"""
+    deadline = time.monotonic() + timeout
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise AssertionError(f"等待 id={request_id} 的响应超时")
+        payload = _next_json(lines, timeout=remaining)
+        if payload.get("id") == request_id:
+            return payload
 
 
 # ============ 参数与数据目录 ============
@@ -86,26 +118,33 @@ def test_parse_parent_pid_ignores_invalid_values():
 # ============ 导入平台安全 ============
 
 
-def test_import_succeeds_without_display(tmp_path):
+def test_import_does_not_pull_http_or_tray_modules(tmp_path):
+    """引擎不得再导入 FastAPI / uvicorn / pystray（HTTP 与托盘均已退役）。"""
     env = _subprocess_env(tmp_path)
+    code = (
+        "import sys;"
+        "import pc_sensor_app;"
+        "print(' '.join(name for name in ('fastapi', 'uvicorn', 'pystray') if name in sys.modules))"
+    )
     result = subprocess.run(
-        [sys.executable, "-c", "import sys, pc_sensor_app; print('pystray' in sys.modules)"],
+        [sys.executable, "-c", code],
         cwd=PC_SENSOR_DIR,
         env=env,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=60,
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "False"
+    assert result.stdout.strip() == ""
 
 
-def test_import_does_not_require_tray_modules(tmp_path):
+def test_import_succeeds_without_http_or_tray_installed(tmp_path):
     env = _subprocess_env(tmp_path)
     code = (
         "import sys;"
+        "sys.modules['fastapi'] = None;"
+        "sys.modules['uvicorn'] = None;"
         "sys.modules['pystray'] = None;"
-        "sys.modules['PIL'] = None;"
         "import pc_sensor_app;"
         "print(pc_sensor_app.VERSION)"
     )
@@ -115,7 +154,7 @@ def test_import_does_not_require_tray_modules(tmp_path):
         env=env,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=60,
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == pc_sensor_app.VERSION
@@ -128,144 +167,69 @@ def test_platform_trackers_are_safe_on_non_windows():
     assert idle_tracker.is_screen_locked() is False
 
 
-# ============ HTTP 契约 ============
+# ============ 进程形态 ============
 
 
-def test_health_includes_process_identity(monkeypatch):
-    client = _client(monkeypatch)
-    payload = client.get("/health").json()
-
-    assert payload["status"] == "ok"
-    assert payload["agent_id"]
-    assert payload["agent_name"]
-    assert payload["pid"] == os.getpid()
-    assert payload["version"] == pc_sensor_app.VERSION
-
-
-def test_local_chart_asset_is_served_without_auth(monkeypatch):
-    client = _client(monkeypatch)
-    resp = client.get("/static/vendor/chart.umd.min.js")
-
-    assert resp.status_code == 200
-    assert "javascript" in resp.headers["content-type"]
-    assert len(resp.content) > 100_000
-
-
-def test_local_chart_asset_supports_head(monkeypatch):
-    client = _client(monkeypatch)
-    resp = client.head("/static/vendor/chart.umd.min.js")
-
-    assert resp.status_code == 200
-    assert "javascript" in resp.headers["content-type"]
-
-
-def test_static_route_rejects_traversal_and_directories(monkeypatch):
-    client = _client(monkeypatch)
-
-    assert client.get("/static/%2e%2e/config.json").status_code == 404
-    assert client.get("/static/vendor").status_code == 404
-
-
-def test_pc_config_has_no_external_cdn(monkeypatch):
-    client = _client(monkeypatch)
-    resp = client.get("/pc-config")
-
-    assert resp.status_code == 200
-    assert "cdn.jsdelivr" not in resp.text
-    assert "/static/vendor/chart.umd.min.js" in resp.text
-    assert "window.__PC_AGENT_TOKEN__" in resp.text
-    csp = resp.headers["content-security-policy"]
-    assert "default-src 'self'" in csp
-    assert "script-src 'self' 'unsafe-inline'" in csp
-    assert resp.headers["x-content-type-options"] == "nosniff"
-    assert resp.headers["referrer-policy"] == "no-referrer"
-
-
-def test_shutdown_requires_bearer_token(monkeypatch):
-    client = _client(monkeypatch)
-    pc_sensor_app.shutdown_event.clear()
-    try:
-        resp = client.post("/shutdown")
-        assert resp.status_code == 401
-        assert pc_sensor_app.shutdown_event.is_set() is False
-    finally:
-        pc_sensor_app.shutdown_event.clear()
-
-
-def test_shutdown_sets_event_with_bearer_token(monkeypatch):
-    client = _client(monkeypatch)
-    pc_sensor_app.shutdown_event.clear()
-    try:
-        resp = client.post("/shutdown", headers=_auth())
-        assert resp.status_code == 200
-        assert resp.json() == {"success": True}
-        assert pc_sensor_app.shutdown_event.wait(1.0) is True
-    finally:
-        pc_sensor_app.shutdown_event.clear()
-
-
-def test_auth_token_endpoint_requires_bearer_token(monkeypatch):
-    client = _client(monkeypatch)
-
-    assert client.get("/pc-sensor/auth-token").status_code == 401
-
-
-def test_auth_token_endpoint_returns_uploader_snapshot(monkeypatch):
-    snapshot = {"token": "fixture-backend-token", "expires_in": 3600}
-    manager = SimpleNamespace(
-        uploader=SimpleNamespace(auth_token_snapshot=lambda: snapshot)
+def test_non_stdio_start_reports_retired(tmp_path):
+    """不带 --stdio 启动时写日志 + stderr 提示，退出码 2。"""
+    env = _subprocess_env(tmp_path)
+    result = subprocess.run(
+        [sys.executable, os.path.join(PC_SENSOR_DIR, "pc_sensor_app.py")],
+        cwd=PC_SENSOR_DIR,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
     )
-    monkeypatch.setattr(pc_sensor_app, "_pc_sensor_manager", manager)
-    client = _client(monkeypatch)
-
-    resp = client.get("/pc-sensor/auth-token", headers=_auth())
-
-    assert resp.status_code == 200
-    assert resp.json() == snapshot
+    assert result.returncode == 2
+    assert "独立采集端已退役" in result.stderr
+    assert "请使用桌面端" in result.stderr
 
 
-def test_status_includes_desktop_identity(tmp_path, monkeypatch):
-    agent_cfg = tmp_path / "config.json"
-    agent_cfg.write_text(
-        json.dumps({"agent_token": VALID_TOKEN, "instance_id": "inst-123"}),
-        encoding="utf-8",
+def test_stdio_mode_answers_ready_and_shutdown(tmp_path):
+    """真实子进程：ready -> ping -> shutdown，退出码 0。"""
+    data_dir = tmp_path / "data"
+    env = _subprocess_env(tmp_path)
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            os.path.join(PC_SENSOR_DIR, "pc_sensor_app.py"),
+            "--stdio",
+            "--data-dir",
+            str(data_dir),
+            "--parent-pid",
+            str(os.getpid()),
+            "--silent",
+            "--no-tray",
+        ],
+        cwd=PC_SENSOR_DIR,
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
     )
-    collection_cfg = tmp_path / "pc_sensor_config.json"
-    collection_cfg.write_text(json.dumps({"enabled": False}), encoding="utf-8")
+    try:
+        lines = _start_reader(proc.stdout)
+        ready = _next_json(lines)
+        assert ready["event"] == "ready"
+        assert ready["data"]["version"] == pc_sensor_app.VERSION
+        assert ready["data"]["pid"] == proc.pid
+        assert ready["data"]["platform"] == sys.platform
 
-    client = _client(monkeypatch)
-    monkeypatch.setattr(pc_sensor_app, "CONFIG_PATH", str(agent_cfg))
-    monkeypatch.setattr(pc_sensor_app, "DATA_DIR", str(tmp_path))
-    monkeypatch.setattr(pc_sensor_app, "PC_SENSOR_CONFIG_PATH", str(collection_cfg))
-    monkeypatch.setattr(pc_sensor_app, "_pc_sensor_manager", None)
+        proc.stdin.write(b'{"id": 1, "method": "ping", "params": {}}\n')
+        proc.stdin.flush()
+        response = _await_response(lines, 1)
+        assert response["ok"] is True
+        assert response["result"]["dataDir"] == str(data_dir)
+        assert response["result"]["version"] == pc_sensor_app.VERSION
 
-    resp = client.get("/pc-sensor/status", headers=_auth())
-    assert resp.status_code == 200
-    payload = resp.json()
-
-    assert payload["pid"] == os.getpid()
-    assert payload["data_dir"] == str(tmp_path)
-    assert payload["instance_id"] == "inst-123"
-    assert payload["version"] == pc_sensor_app.VERSION
-    for key in (
-        "running",
-        "enabled",
-        "logged_in",
-        "window",
-        "idle",
-        "last_events",
-        "queue_size",
-    ):
-        assert key in payload
-
-
-def test_token_rotation_preserves_instance_id(tmp_path, monkeypatch):
-    cfg_path = tmp_path / "config.json"
-    monkeypatch.setattr(pc_sensor_app, "CONFIG_PATH", str(cfg_path))
-
-    cfg = {"agent_token": "", "instance_id": "inst-keep"}
-    token = pc_sensor_app._ensure_agent_token(cfg)
-
-    saved = json.loads(cfg_path.read_text(encoding="utf-8"))
-    assert saved["instance_id"] == "inst-keep"
-    assert saved["agent_token"] == token
+        proc.stdin.write(b'{"id": 2, "method": "shutdown", "params": {}}\n')
+        proc.stdin.flush()
+        shutdown = _await_response(lines, 2)
+        assert shutdown["ok"] is True
+        assert shutdown["result"] == {"success": True}
+        assert proc.wait(timeout=15) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=10)

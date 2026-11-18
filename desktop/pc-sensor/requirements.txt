@@ -1,22 +1,16 @@
-# Axeuh PC 感知采集器依赖
+# Axeuh PC 感知采集引擎依赖（stdio JSON-RPC）
 # pip install -r requirements.txt
-
-# Web 框架（本地配置页 + 状态接口）
-fastapi>=0.104.0
-uvicorn[standard]>=0.24.0
-pydantic>=2.0.0
-
-# 系统托盘图标
-pystray>=0.19
-
-# 托盘图标绘制
-Pillow>=10.0.0
+# 说明：HTTP 服务（fastapi/uvicorn/pydantic/starlette）与系统托盘（pystray）
+# 已随独立采集端形态退役，不再需要。
 
 # 系统信息 / 进程检测（前台窗口进程名、锁屏检测）
 psutil>=5.9.0
 
 # 屏幕采集（本地数据预览，零上传；缺失时回退 Pillow ImageGrab）
 mss>=10.0.0
+
+# 图像编码（预览帧缩略图 / JPEG）
+Pillow>=10.0.0
 
 # Windows 系统 OCR（Windows.Media.Ocr，本地数据预览用；仅 Windows 安装）
 # 缺失时自动降级到 tesseract 命令或「OCR 未接入」，不影响其他功能

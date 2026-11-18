@@ -1,18 +1,12 @@
 # -*- coding: utf-8 -*-
-"""PC-M10：认证失败原因可见（auth_error / 测试登录端点）。"""
+"""PC-M10：认证失败原因可见（Uploader.auth_error / Manager 状态）。"""
 
 import json
 from email.message import Message
-from types import SimpleNamespace
 from urllib.error import HTTPError, URLError
 
-from fastapi.testclient import TestClient
-
-import pc_sensor_app
 from pc_sensor.manager import SensorManager
 from pc_sensor.uploader import Uploader
-
-VALID_TOKEN = "unit-test-auth-error-token-0123456789"
 
 
 class _FakeResponse:
@@ -28,29 +22,6 @@ class _FakeResponse:
 
     def __exit__(self, *args):
         return False
-
-
-class _FakeUploader:
-    def __init__(self, success: bool, auth_error: str = "", has_token: bool = True):
-        self._success = success
-        self.auth_error = auth_error
-        self.has_token = has_token
-
-    def force_relogin(self) -> bool:
-        return self._success
-
-
-def _client(monkeypatch) -> TestClient:
-    monkeypatch.setattr(pc_sensor_app, "AGENT_TOKEN", VALID_TOKEN)
-    return TestClient(pc_sensor_app.app)
-
-
-def _auth() -> dict[str, str]:
-    return {"Authorization": f"Bearer {VALID_TOKEN}"}
-
-
-def _manager(uploader: _FakeUploader) -> SimpleNamespace:
-    return SimpleNamespace(uploader=uploader)
 
 
 # ============ Uploader.auth_error ============
@@ -155,64 +126,3 @@ def test_manager_status_includes_auth_error(tmp_path):
 
     assert status["logged_in"] is False
     assert "未配置" in status["auth_error"]
-
-
-# ============ POST /pc-sensor/test-login ============
-
-
-def test_test_login_requires_bearer_token(monkeypatch):
-    client = _client(monkeypatch)
-
-    assert client.post("/pc-sensor/test-login").status_code == 401
-
-
-def test_test_login_reports_credentials_rejected(monkeypatch):
-    monkeypatch.setattr(
-        pc_sensor_app,
-        "_pc_sensor_manager",
-        _manager(_FakeUploader(False, "用户名或密码错误", has_token=False)),
-    )
-    client = _client(monkeypatch)
-
-    resp = client.post("/pc-sensor/test-login", headers=_auth())
-
-    assert resp.status_code == 200
-    assert resp.json() == {
-        "success": False,
-        "logged_in": False,
-        "auth_error": "用户名或密码错误",
-        "message": "用户名或密码错误",
-    }
-
-
-def test_test_login_reports_success_and_keeps_collector_running(monkeypatch):
-    monkeypatch.setattr(
-        pc_sensor_app,
-        "_pc_sensor_manager",
-        _manager(_FakeUploader(True)),
-    )
-    client = _client(monkeypatch)
-
-    resp = client.post("/pc-sensor/test-login", headers=_auth())
-
-    assert resp.status_code == 200
-    assert resp.json() == {
-        "success": True,
-        "logged_in": True,
-        "auth_error": "",
-        "message": "登录成功",
-    }
-
-
-def test_test_login_maps_unreachable_error(monkeypatch):
-    monkeypatch.setattr(
-        pc_sensor_app,
-        "_pc_sensor_manager",
-        _manager(_FakeUploader(False, "无法连接服务器", has_token=False)),
-    )
-    client = _client(monkeypatch)
-
-    payload = client.post("/pc-sensor/test-login", headers=_auth()).json()
-
-    assert payload["success"] is False
-    assert payload["message"] == "无法连接服务器"

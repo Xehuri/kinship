@@ -51,14 +51,19 @@ function main() {
     actualSourceSha === manifest.sourceSha256,
     `Staged app source hash mismatch: manifest ${manifest.sourceSha256}, actual ${actualSourceSha}`,
   );
-  for (const moduleName of ["pairing.py", "transport.py"]) {
+  for (const moduleName of ["pairing.py", "transport.py", "ipc.py"]) {
     check(
       fs.existsSync(path.join(appDir, "pc_sensor", moduleName)),
       `Missing staged PC sensor module: pc_sensor/${moduleName}`,
     );
   }
-  const trayIconPath = path.join(appDir, "assets", "tray-icon-64.png");
-  check(fs.existsSync(trayIconPath), "Missing app/assets/tray-icon-64.png");
+  // stdio 引擎已退役网页与托盘：这两类资源不得再出现在 staged 产物里
+  for (const legacyDir of ["static", "assets"]) {
+    check(
+      !fs.existsSync(path.join(appDir, legacyDir)),
+      `Legacy staged directory must be gone: app/${legacyDir}`,
+    );
+  }
 
   const pythonExe = path.join(runtimeDir, "python.exe");
   check(fs.existsSync(pythonExe), "Missing runtime/python.exe");
@@ -68,13 +73,20 @@ function main() {
   check(/PE32\+/.test(fileDescription), `runtime/python.exe is not PE32+: ${fileDescription}`);
 
   const requiredPyds = [
-    "pydantic_core/_pydantic_core.cp311-win_amd64.pyd",
     "PIL/_imaging.cp311-win_amd64.pyd",
     "psutil/_psutil_windows.pyd",
   ];
   for (const relative of requiredPyds) {
     const target = path.join(sitePackages, ...relative.split("/"));
     check(fs.existsSync(target), `Missing required extension module: ${relative}`);
+  }
+
+  // HTTP / 托盘依赖已从 requirements 删除，staged 运行时不得再带上它们
+  for (const retired of ["fastapi", "uvicorn", "pydantic", "starlette", "pystray"]) {
+    check(
+      !fs.existsSync(path.join(sitePackages, retired)),
+      `Retired dependency still staged: site-packages/${retired}`,
+    );
   }
 
   const allFiles = walkFiles(outputRoot);
@@ -94,22 +106,18 @@ function main() {
     check(!name.includes(".bak-"), `Forbidden backup file: ${rel(file)}`);
   }
 
-  const chartPath = path.join(appDir, "static", "vendor", "chart.umd.min.js");
-  check(fs.existsSync(chartPath), "Missing app/static/vendor/chart.umd.min.js");
-  const htmlPath = path.join(appDir, "static", "pc_config.html");
-  check(fs.existsSync(htmlPath), "Missing app/static/pc_config.html");
-  const html = fs.readFileSync(htmlPath, "utf8");
-  check(html.includes("/static/vendor/chart.umd.min.js"), "pc_config.html does not reference the vendored chart");
-  check(!html.includes("cdn.jsdelivr"), "pc_config.html still references cdn.jsdelivr");
-
   const runtimeBytes = treeSize(runtimeDir);
   const appBytes = treeSize(appDir);
   const mib = 1024 * 1024;
-  check(runtimeBytes >= 35 * mib, `Runtime is too small: ${(runtimeBytes / mib).toFixed(1)} MiB`);
-  // 上限 110 MiB：winsdk（Windows.Media.Ocr，单文件 _winrt.pyd 约 42 MiB）为本地
-  // 数据预览的系统 OCR 提供离线识别能力，是唯一的大体积新增依赖。
+  // 体积基线（stdio 引擎，2026-11-18 调整）：
+  // 删除 fastapi/starlette/uvicorn/pydantic/pystray 后运行时只保留 Python 3.11
+  // embed + Pillow + psutil + mss + winsdk；winsdk（Windows.Media.Ocr，
+  // 单文件 _winrt.pyd 约 42 MiB）仍是唯一的大体积依赖，因此上限保持 110 MiB，
+  // 下限从 35 MiB 下调到 30 MiB（HTTP 栈不再占位）；app 源码只剩 Python 文件，
+  // 上限从 5 MiB 收紧到 2 MiB。
+  check(runtimeBytes >= 30 * mib, `Runtime is too small: ${(runtimeBytes / mib).toFixed(1)} MiB`);
   check(runtimeBytes <= 110 * mib, `Runtime is too large: ${(runtimeBytes / mib).toFixed(1)} MiB`);
-  check(appBytes < 5 * mib, `App source is too large: ${(appBytes / mib).toFixed(1)} MiB`);
+  check(appBytes < 2 * mib, `App source is too large: ${(appBytes / mib).toFixed(1)} MiB`);
 
   const pthPath = path.join(runtimeDir, "python311._pth");
   check(fs.existsSync(pthPath), "Missing runtime/python311._pth");
@@ -117,8 +125,8 @@ function main() {
   check(pthLines.includes("..\\app"), "python311._pth is missing the ..\\app entry");
 
   console.log(
-    `runtime ${(runtimeBytes / mib).toFixed(1)} MiB, app ${(appBytes / mib).toFixed(1)} MiB, ` +
-      `${allFiles.length} files, chart vendored`,
+    `runtime ${(runtimeBytes / mib).toFixed(1)} MiB (limits 30-110, HTTP/tray deps removed), ` +
+      `app ${(appBytes / mib).toFixed(1)} MiB (limit 2, source-only), ${allFiles.length} files`,
   );
   console.log("RUNTIME_OK");
 }
