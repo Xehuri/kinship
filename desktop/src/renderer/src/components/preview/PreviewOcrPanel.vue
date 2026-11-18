@@ -13,6 +13,7 @@ import { formatCount, formatDateTime } from '../../lib/format'
 import type { PreviewFrameFetch } from '../../composables/useDataPreview'
 import type { PreviewFrameSummaryView, PreviewHistoryView } from './preview-shared'
 import { formatClock, triggerLabel, truncateText } from './preview-shared'
+import { ocrTriggerOf } from './usePreviewConfigForm'
 
 /** OCR 条目最多展示 20 条（最近优先）。 */
 const OCR_LIST_LIMIT = 20
@@ -77,6 +78,26 @@ const availabilityText = computed(() => {
   const state = availabilityState.value
   if (state === 'loading') return '读取中'
   return state === 'ok' ? '可用' : '不可用'
+})
+
+/**
+ * 触发摘要：旧引擎没有 `status.ocr.trigger` 时不显示。
+ *
+ * - auto：`触发：自动（少于 {minChars} 字或少于 {minLines} 行时跑 OCR）`，
+ *   `minLines === 0` 时省略行数部分；
+ * - always：`触发：总是 OCR`；
+ * - 有强制进程时追加 `· 强制进程 {n} 个`。
+ */
+const triggerSummary = computed(() => {
+  const trigger = ocrTriggerOf(props.status)
+  if (trigger === null) return ''
+  const forceCount = Array.isArray(trigger.forceProcesses) ? trigger.forceProcesses.length : 0
+  const forcePart = forceCount > 0 ? ` · 强制进程 ${forceCount} 个` : ''
+  if (trigger.mode === 'always') return `触发：总是 OCR${forcePart}`
+  const minChars = typeof trigger.minChars === 'number' ? trigger.minChars : 0
+  const minLines = typeof trigger.minLines === 'number' ? trigger.minLines : 0
+  const linesPart = minLines > 0 ? `或少于 ${minLines} 行` : ''
+  return `触发：自动（少于 ${minChars} 字${linesPart}时跑 OCR）${forcePart}`
 })
 
 const unavailableReason = computed(() => {
@@ -201,6 +222,13 @@ async function toggle(id: string): Promise<void> {
         <span v-if="ocrEntries.length > OCR_LIST_LIMIT" class="preview-ocr__summary-hint">
           列表只显示最近 {{ OCR_LIST_LIMIT }} 条。
         </span>
+      </p>
+      <p
+        v-if="triggerSummary.length > 0"
+        class="preview-ocr__summary"
+        data-test="preview-ocr-trigger-summary"
+      >
+        {{ triggerSummary }}
       </p>
     </header>
 

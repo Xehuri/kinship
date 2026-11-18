@@ -85,6 +85,8 @@ function frameDetailOf(frame: PreviewFrame): PreviewFrameDetail {
     typeof frame.textChars === 'number' && Number.isFinite(frame.textChars)
       ? frame.textChars
       : text.length
+  // `ocr_skip` 映射成 `ocrSkipReason`：旧引擎/旧帧缺失时按空串处理。
+  const skipReason = (frame as PreviewFrame & { readonly ocrSkipReason?: string }).ocrSkipReason
   return {
     id: frame.id,
     ts: frame.ts,
@@ -105,6 +107,7 @@ function frameDetailOf(frame: PreviewFrame): PreviewFrameDetail {
     uia: frame.uia ?? null,
     elementsPreview: frame.elementsPreview ?? [],
     ocr: frame.ocr ?? null,
+    ocrSkipReason: typeof skipReason === 'string' ? skipReason : '',
   }
 }
 

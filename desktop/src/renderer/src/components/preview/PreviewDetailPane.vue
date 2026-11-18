@@ -107,6 +107,14 @@ const ocrEngineLabel = computed(() => {
   return ocr.engine.trim().length > 0 ? ocr.engine : '未知'
 })
 const ocrElapsedMs = computed(() => props.detail?.ocr?.ms ?? 0)
+
+/** 帧上的「本帧没跑 OCR」原因；旧引擎/旧帧缺失时按空串处理。 */
+type PreviewFrameWithOcrSkip = PreviewFrame & { readonly ocrSkipReason?: string }
+const ocrSkipReason = computed(() => {
+  const frame = props.detail as PreviewFrameWithOcrSkip | null
+  const reason = frame?.ocrSkipReason
+  return typeof reason === 'string' ? reason.trim() : ''
+})
 const elements = computed(() => (props.detail === null ? [] : frameElements(props.detail)))
 const detailUia = computed(() => props.detail?.uia ?? null)
 
@@ -380,7 +388,18 @@ onBeforeUnmount(stopCountdown)
             </div>
           </template>
           <div v-else class="preview-detail__ocr-empty" data-test="preview-detail-ocr-empty">
-            <p class="preview-detail__ocr-empty-reason" data-test="preview-detail-ocr-empty-reason">
+            <p
+              v-if="ocrSkipReason.length > 0"
+              class="preview-detail__ocr-empty-reason"
+              data-test="preview-detail-ocr-skip"
+            >
+              本帧未跑 OCR：{{ ocrSkipReason }}
+            </p>
+            <p
+              v-else
+              class="preview-detail__ocr-empty-reason"
+              data-test="preview-detail-ocr-empty-reason"
+            >
               该帧没有 OCR 数据。可访问性树文本已经够用时引擎会跳过 OCR；可以到「OCR 文本」标签看命中 OCR 的其它帧。
             </p>
             <button

@@ -111,6 +111,34 @@ function statusWithOcrSource(patch: { enabled?: boolean; available?: boolean }):
   })
 }
 
+/** `status.ocr.trigger` 的测试形状（共享类型落地前按本地视图构造）。 */
+interface OcrTriggerFixture {
+  readonly mode: 'auto' | 'always'
+  readonly minChars: number
+  readonly minLines: number
+  readonly forceProcesses: readonly string[]
+}
+
+type OcrStatusWithTrigger = PreviewOcrStatus & { trigger?: OcrTriggerFixture }
+
+function baseOcrStatus(): PreviewOcrStatus {
+  const ocr = makePreviewStatus().ocr
+  if (ocr === undefined) throw new Error('测试状态缺少 OCR 能力数据')
+  return ocr
+}
+
+function statusWithOcrTrigger(trigger: OcrTriggerFixture): PreviewStatus {
+  const next: OcrStatusWithTrigger = { ...baseOcrStatus(), trigger }
+  return makePreviewStatus({ ocr: next })
+}
+
+/** 模拟旧引擎：`status.ocr.trigger` 缺失（能力探测应按不支持降级）。 */
+function statusWithoutOcrTrigger(): PreviewStatus {
+  const next: OcrStatusWithTrigger = { ...baseOcrStatus() }
+  delete next.trigger
+  return makePreviewStatus({ ocr: next })
+}
+
 const mounted: VueWrapper[] = []
 
 async function mountPanel(
@@ -670,6 +698,143 @@ describe('数据预览设置面板', () => {
   })
 })
 
+describe('数据预览 OCR 触发条件设置', () => {
+  it('在采集设置里渲染四项触发条件控件并回填服务端配置', async () => {
+    const api = makePreviewApi({
+      getPreviewStatus: vi.fn().mockResolvedValue({
+        ok: true,
+        data: statusWithOcrTrigger({
+          mode: 'always',
+          minChars: 120,
+          minLines: 5,
+          forceProcesses: ['chrome.exe', 'code.exe'],
+        }),
+      }),
+    })
+    const wrapper = await mountPanel(api)
+    await switchTab(wrapper, 'settings')
+
+    const panelText = panelOf(wrapper, 'settings').text()
+    expect(panelText).toContain('OCR 触发条件')
+    expect(panelText).toContain('自动模式下满足任一条件就跑 OCR')
+
+    const mode = wrapper.find('[data-test="preview-ocr-trigger-mode"]')
+    expect(mode.exists()).toBe(true)
+    expect((mode.element as HTMLSelectElement).value).toBe('always')
+    const modeLabels = mode.findAll('option').map((option) => option.text())
+    expect(modeLabels).toEqual(['自动（文本优先）', '总是 OCR（每帧都跑）'])
+
+    const minChars = wrapper.find('[data-test="preview-ocr-min-chars"]')
+    expect((minChars.element as HTMLInputElement).value).toBe('120')
+    expect(minChars.attributes('min')).toBe('0')
+    expect(minChars.attributes('max')).toBe('4000')
+
+    const minLines = wrapper.find('[data-test="preview-ocr-min-lines"]')
+    expect((minLines.element as HTMLInputElement).value).toBe('5')
+    expect(minLines.attributes('min')).toBe('0')
+    expect(minLines.attributes('max')).toBe('400')
+
+    const force = wrapper.find('[data-test="preview-ocr-force-processes"]')
+    expect(force.exists()).toBe(true)
+    expect((force.element as HTMLInputElement).value).toBe('chrome.exe, code.exe')
+  })
+
+  it('策略下拉立即提交，数字 600ms 防抖，强制进程文本框 700ms 防抖', async () => {
+    usePreviewFakeTimers()
+    const api = makePreviewApi()
+    const wrapper = await mountPanel(api)
+    await switchTab(wrapper, 'settings')
+
+    await wrapper.find('[data-test="preview-ocr-trigger-mode"]').setValue('always')
+    await flushPromises()
+    expect(api.savePreviewConfig).toHaveBeenLastCalledWith({ ocrTriggerMode: 'always' })
+
+    await wrapper.find('[data-test="preview-ocr-min-chars"]').setValue('120')
+    await wrapper.find('[data-test="preview-ocr-min-lines"]').setValue('5')
+    expect(api.savePreviewConfig).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(600)
+    await flushPromises()
+    expect(api.savePreviewConfig).toHaveBeenCalledTimes(2)
+    expect(api.savePreviewConfig).toHaveBeenLastCalledWith({ ocrMinChars: 120, ocrMinLines: 5 })
+
+    await wrapper
+      .find('[data-test="preview-ocr-force-processes"]')
+      .setValue('chrome.exe, Code.exe  notepad.exe')
+    await vi.advanceTimersByTimeAsync(600)
+    await flushPromises()
+    expect(api.savePreviewConfig).toHaveBeenCalledTimes(2)
+
+    await vi.advanceTimersByTimeAsync(100)
+    await flushPromises()
+    expect(api.savePreviewConfig).toHaveBeenCalledTimes(3)
+    expect(api.savePreviewConfig).toHaveBeenLastCalledWith({
+      ocrForceProcesses: ['chrome.exe', 'Code.exe', 'notepad.exe'],
+    })
+  })
+
+  it('强制进程按逗号/空白切分后最多提交 20 项', async () => {
+    usePreviewFakeTimers()
+    const api = makePreviewApi()
+    const wrapper = await mountPanel(api)
+    await switchTab(wrapper, 'settings')
+
+    const names = Array.from({ length: 25 }, (_, index) => `app-${index}.exe`)
+    await wrapper.find('[data-test="preview-ocr-force-processes"]').setValue(names.join(','))
+    await vi.advanceTimersByTimeAsync(700)
+    await flushPromises()
+
+    const patch = api.savePreviewConfig.mock.calls.at(-1)?.[0] as {
+      ocrForceProcesses?: readonly string[]
+    }
+    expect(patch.ocrForceProcesses).toHaveLength(20)
+    expect(patch.ocrForceProcesses?.[0]).toBe('app-0.exe')
+    expect(patch.ocrForceProcesses?.[19]).toBe('app-19.exe')
+  })
+
+  it('非法的最少字符数/行数不提交，并在设置面板就地提示', async () => {
+    usePreviewFakeTimers()
+    const api = makePreviewApi()
+    const wrapper = await mountPanel(api)
+    await switchTab(wrapper, 'settings')
+
+    await wrapper.find('[data-test="preview-ocr-min-chars"]').setValue('5000')
+    await vi.advanceTimersByTimeAsync(600)
+    await flushPromises()
+
+    expect(api.savePreviewConfig).not.toHaveBeenCalled()
+    expect(panelOf(wrapper, 'settings').text()).toContain('最少字符数需在 0-4000 之间')
+
+    await wrapper.find('[data-test="preview-ocr-min-chars"]').setValue('100')
+    await wrapper.find('[data-test="preview-ocr-min-lines"]').setValue('500')
+    await vi.advanceTimersByTimeAsync(600)
+    await flushPromises()
+
+    expect(api.savePreviewConfig).not.toHaveBeenCalled()
+    expect(panelOf(wrapper, 'settings').text()).toContain('最少行数需在 0-400 之间')
+  })
+
+  it('旧引擎缺少 status.ocr.trigger 时整组隐藏', async () => {
+    const wrapper = await mountPanel(
+      makePreviewApi({
+        getPreviewStatus: vi.fn().mockResolvedValue({ ok: true, data: statusWithoutOcrTrigger() }),
+      }),
+    )
+    await switchTab(wrapper, 'settings')
+
+    for (const testId of [
+      'preview-ocr-trigger-mode',
+      'preview-ocr-min-chars',
+      'preview-ocr-min-lines',
+      'preview-ocr-force-processes',
+    ]) {
+      expect(wrapper.find(`[data-test="${testId}"]`).exists()).toBe(false)
+    }
+    expect(panelOf(wrapper, 'settings').text()).not.toContain('OCR 触发条件')
+    expect(wrapper.find('[data-test="preview-ocr-engine"]').exists()).toBe(true)
+  })
+})
+
 describe('数据预览 OCR 文本面板', () => {
   const longOcrText = '很长的屏幕文字。'.repeat(600)
 
@@ -707,6 +872,80 @@ describe('数据预览 OCR 文本面板', () => {
       ),
     })
   }
+
+  it('状态行显示触发摘要：自动模式给字符与行数门槛', async () => {
+    const wrapper = await mountPanel(
+      makePreviewApi({
+        getPreviewStatus: vi.fn().mockResolvedValue({
+          ok: true,
+          data: statusWithOcrTrigger({
+            mode: 'auto',
+            minChars: 80,
+            minLines: 3,
+            forceProcesses: [],
+          }),
+        }),
+      }),
+    )
+    await switchTab(wrapper, 'ocr')
+
+    expect(wrapper.find('[data-test="preview-ocr-trigger-summary"]').text()).toBe(
+      '触发：自动（少于 80 字或少于 3 行时跑 OCR）',
+    )
+  })
+
+  it('状态行触发摘要：行数门槛为 0 时省略行数部分', async () => {
+    const wrapper = await mountPanel(
+      makePreviewApi({
+        getPreviewStatus: vi.fn().mockResolvedValue({
+          ok: true,
+          data: statusWithOcrTrigger({
+            mode: 'auto',
+            minChars: 40,
+            minLines: 0,
+            forceProcesses: [],
+          }),
+        }),
+      }),
+    )
+    await switchTab(wrapper, 'ocr')
+
+    expect(wrapper.find('[data-test="preview-ocr-trigger-summary"]').text()).toBe(
+      '触发：自动（少于 40 字时跑 OCR）',
+    )
+  })
+
+  it('状态行触发摘要：总是 OCR 并追加强制进程计数', async () => {
+    const wrapper = await mountPanel(
+      makePreviewApi({
+        getPreviewStatus: vi.fn().mockResolvedValue({
+          ok: true,
+          data: statusWithOcrTrigger({
+            mode: 'always',
+            minChars: 40,
+            minLines: 0,
+            forceProcesses: ['chrome.exe', 'code.exe'],
+          }),
+        }),
+      }),
+    )
+    await switchTab(wrapper, 'ocr')
+
+    expect(wrapper.find('[data-test="preview-ocr-trigger-summary"]').text()).toBe(
+      '触发：总是 OCR · 强制进程 2 个',
+    )
+  })
+
+  it('旧引擎没有触发配置时不显示触发摘要', async () => {
+    const wrapper = await mountPanel(
+      makePreviewApi({
+        getPreviewStatus: vi.fn().mockResolvedValue({ ok: true, data: statusWithoutOcrTrigger() }),
+      }),
+    )
+    await switchTab(wrapper, 'ocr')
+
+    expect(wrapper.find('[data-test="preview-ocr-trigger-summary"]').exists()).toBe(false)
+  })
 
   it('显示引擎状态、摘要与条目，展开时按 id 取全文且不改当前选中', async () => {
     const api = ocrFrame('f3')
@@ -941,6 +1180,36 @@ describe('数据预览 OCR 文本面板', () => {
     await flushPromises()
     expectOnlyPanel(wrapper, 'ocr')
     expect(wrapper.find('[data-test="preview-ocr"]').exists()).toBe(true)
+  })
+
+  it('详情 OCR 子标签在该帧跳过 OCR 时显示引擎原因并可回到 OCR 列表', async () => {
+    const api = makePreviewApi({
+      getPreviewHistory: vi.fn().mockResolvedValue({
+        ok: true,
+        data: makePreviewHistory([makePreviewFrameSummary({ id: 'f3', ocrChars: 0 })]),
+      }),
+      getPreviewFrame: vi.fn((id: string) =>
+        Promise.resolve({
+          ok: true,
+          data: {
+            ...makePreviewFrame({ id, ocr: null }),
+            ocrSkipReason: '文本已够用：120 字（门槛 40 字）',
+          },
+        }),
+      ),
+    })
+    const wrapper = await mountPanel(api)
+    await switchTab(wrapper, 'detail')
+    await wrapper.find('[data-test="preview-detail-tab-ocr"]').trigger('click')
+
+    const skip = wrapper.find('[data-test="preview-detail-ocr-skip"]')
+    expect(skip.exists()).toBe(true)
+    expect(skip.text()).toBe('本帧未跑 OCR：文本已够用：120 字（门槛 40 字）')
+    expect(wrapper.find('[data-test="preview-detail-ocr-empty-reason"]').exists()).toBe(false)
+
+    await wrapper.find('[data-test="preview-detail-open-ocr-list"]').trigger('click')
+    await flushPromises()
+    expectOnlyPanel(wrapper, 'ocr')
   })
 
   it('详情 OCR 有数据但没有文字时说明引擎与耗时', async () => {
@@ -1451,5 +1720,31 @@ describe('PreviewDetailPane', () => {
 
     const noOcr = mountPane({ detail: makePreviewFrame({ ocr: null }), initialTab: 'ocr' })
     expect(noOcr.find('[data-test="preview-detail-ocr-empty"]').exists()).toBe(true)
+  })
+
+  it('OCR 空态优先显示帧上的跳过原因，并保留去列表入口', () => {
+    const wrapper = mountPane({
+      detail: {
+        ...makePreviewFrame({ ocr: null }),
+        ocrSkipReason: '文本已够用：120 字 / 4 行（门槛 40 字 / 3 行）',
+      } as PreviewFrame,
+      initialTab: 'ocr',
+    })
+
+    const skip = wrapper.find('[data-test="preview-detail-ocr-skip"]')
+    expect(skip.exists()).toBe(true)
+    expect(skip.text()).toBe('本帧未跑 OCR：文本已够用：120 字 / 4 行（门槛 40 字 / 3 行）')
+    expect(wrapper.find('[data-test="preview-detail-ocr-empty"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="preview-detail-ocr-empty-reason"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="preview-detail-open-ocr-list"]').exists()).toBe(true)
+  })
+
+  it('OCR 空态没有跳过原因时沿用上一轮文案', () => {
+    const wrapper = mountPane({ detail: makePreviewFrame({ ocr: null }), initialTab: 'ocr' })
+
+    expect(wrapper.find('[data-test="preview-detail-ocr-skip"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="preview-detail-ocr-empty-reason"]').text()).toContain(
+      '该帧没有 OCR 数据',
+    )
   })
 })

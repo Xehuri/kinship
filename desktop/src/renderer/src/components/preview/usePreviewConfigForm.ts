@@ -3,6 +3,8 @@ import type { Ref } from 'vue'
 import type {
   PreviewCaptureMode,
   PreviewOcrEngineId,
+  PreviewOcrTriggerConfig,
+  PreviewOcrTriggerMode,
   PreviewSourceKey,
   PreviewStatus,
 } from '../../../../shared/types'
@@ -15,6 +17,8 @@ import { PREVIEW_SOURCE_ITEMS, statusViewOf } from './preview-shared'
 
 /** 数字输入校验通过后延迟多久提交（避免每敲一个键就发一次 patch）。 */
 export const PREVIEW_NUMBER_DEBOUNCE_MS = 600
+/** 文本框输入延迟多久提交（进程名可能一次输入多个，比数字多留一点时间）。 */
+export const PREVIEW_TEXT_DEBOUNCE_MS = 700
 /** 工具条右侧「已保存 / 保存失败」提示的保留时长。 */
 export const PREVIEW_SAVE_MESSAGE_MS = 5000
 export const PREVIEW_INTERVAL_DEFAULT = 20
@@ -28,6 +32,22 @@ export const PREVIEW_MIN_INTERVAL_MAX = 60
 export const PREVIEW_MAX_FRAMES_MIN = 1
 export const PREVIEW_MAX_FRAMES_MAX = 60
 
+/** OCR 触发条件的范围与默认值（与引擎侧配置一致）。 */
+export const PREVIEW_OCR_MIN_CHARS_DEFAULT = 40
+export const PREVIEW_OCR_MIN_LINES_DEFAULT = 0
+export const PREVIEW_OCR_MIN_CHARS_MIN = 0
+export const PREVIEW_OCR_MIN_CHARS_MAX = 4000
+export const PREVIEW_OCR_MIN_LINES_MIN = 0
+export const PREVIEW_OCR_MIN_LINES_MAX = 400
+/** 强制 OCR 进程名单最多条数（引擎侧同样限制 20 项）。 */
+export const PREVIEW_OCR_FORCE_PROCESSES_MAX = 20
+
+/** 读取 OCR 触发配置；旧引擎缺少 `status.ocr.trigger` 时返回 null（能力探测入口）。 */
+export function ocrTriggerOf(status: PreviewStatus | null): PreviewOcrTriggerConfig | null {
+  const trigger = status?.ocr?.trigger
+  return trigger === undefined ? null : trigger
+}
+
 export interface PreviewFormState {
   enabled: boolean
   captureMode: PreviewCaptureMode
@@ -35,6 +55,10 @@ export interface PreviewFormState {
   intervalSeconds: string
   minIntervalSeconds: string
   maxFrames: string
+  ocrTriggerMode: PreviewOcrTriggerMode
+  ocrMinChars: string
+  ocrMinLines: string
+  ocrForceProcesses: string
   sources: Record<PreviewSourceKey, boolean>
 }
 
@@ -48,13 +72,38 @@ function parseNumber(raw: string): number {
   return Number.isFinite(value) ? value : Number.NaN
 }
 
-function rangeError(raw: string, range: Range, label: string): string {
+function normalizeInt(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.trunc(value) : fallback
+}
+
+/** 数字输入的范围校验（提交前与设置面板提示共用同一套文案）。 */
+export function previewRangeError(raw: string, min: number, max: number, label: string): string {
   const value = parseNumber(raw)
   if (!Number.isFinite(value)) return `${label}需为数字`
-  if (value < range.min || value > range.max) {
-    return `${label}需在 ${range.min}-${range.max} 之间`
+  if (value < min || value > max) {
+    return `${label}需在 ${min}-${max} 之间`
   }
   return ''
+}
+
+function rangeError(raw: string, range: Range, label: string): string {
+  return previewRangeError(raw, range.min, range.max, label)
+}
+
+/**
+ * 强制 OCR 进程文本框：按逗号 / 空白切分，逐项 trim、去空，最多保留
+ * `PREVIEW_OCR_FORCE_PROCESSES_MAX` 项（引擎侧同样按 20 项截断）。
+ */
+export function parseForceProcesses(raw: string): readonly string[] {
+  const parts = raw.split(/[\s,]+/)
+  const items: string[] = []
+  for (const part of parts) {
+    const item = part.trim()
+    if (item.length === 0) continue
+    items.push(item)
+    if (items.length >= PREVIEW_OCR_FORCE_PROCESSES_MAX) break
+  }
+  return items
 }
 
 /**
@@ -62,6 +111,7 @@ function rangeError(raw: string, range: Range, label: string): string {
  *
  * - 开关 / 下拉：改动立即提交 patch；
  * - 数字输入：校验通过后 600ms 防抖提交；
+ * - 文本框（强制 OCR 进程）：700ms 防抖提交；
  * - 提交结果落到工具条右侧一行浅色状态（`preview-save-message`）。
  *
  * 表单只在本机内存里：不落盘、不缓存。首次拿到 status 时回填，之后以用户
@@ -78,6 +128,10 @@ export function usePreviewConfigForm(options: {
     intervalSeconds: String(PREVIEW_INTERVAL_DEFAULT),
     minIntervalSeconds: String(PREVIEW_MIN_INTERVAL_DEFAULT),
     maxFrames: String(PREVIEW_MAX_FRAMES_DEFAULT),
+    ocrTriggerMode: 'auto',
+    ocrMinChars: String(PREVIEW_OCR_MIN_CHARS_DEFAULT),
+    ocrMinLines: String(PREVIEW_OCR_MIN_LINES_DEFAULT),
+    ocrForceProcesses: '',
     sources: {
       screen: false,
       ocr: false,
@@ -94,6 +148,8 @@ export function usePreviewConfigForm(options: {
   const seeded = ref(false)
 
   let debounceTimer: ReturnType<typeof setTimeout> | null = null
+  let ocrNumberTimer: ReturnType<typeof setTimeout> | null = null
+  let textTimer: ReturnType<typeof setTimeout> | null = null
   let messageTimer: ReturnType<typeof setTimeout> | null = null
   let queue: Promise<void> = Promise.resolve()
   let localRevision = 0
@@ -102,6 +158,9 @@ export function usePreviewConfigForm(options: {
     const view = statusViewOf(options.status.value)
     return view !== null && typeof view.maxFrames === 'number'
   })
+
+  /** 能力探测：旧引擎的 `status.ocr.trigger` 缺失时整组隐藏。 */
+  const ocrTriggerSupported = computed(() => ocrTriggerOf(options.status.value) !== null)
 
   const intervalError = computed(() =>
     rangeError(
@@ -125,6 +184,24 @@ export function usePreviewConfigForm(options: {
       '保留帧数',
     )
   })
+  const ocrMinCharsError = computed(() => {
+    if (!ocrTriggerSupported.value) return ''
+    return previewRangeError(
+      form.ocrMinChars,
+      PREVIEW_OCR_MIN_CHARS_MIN,
+      PREVIEW_OCR_MIN_CHARS_MAX,
+      '最少字符数',
+    )
+  })
+  const ocrMinLinesError = computed(() => {
+    if (!ocrTriggerSupported.value) return ''
+    return previewRangeError(
+      form.ocrMinLines,
+      PREVIEW_OCR_MIN_LINES_MIN,
+      PREVIEW_OCR_MIN_LINES_MAX,
+      '最少行数',
+    )
+  })
 
   function seed(next: PreviewStatus): void {
     const view = statusViewOf(next)
@@ -142,6 +219,14 @@ export function usePreviewConfigForm(options: {
     form.maxFrames = String(
       typeof maxFrames === 'number' && Number.isFinite(maxFrames) ? maxFrames : PREVIEW_MAX_FRAMES_DEFAULT,
     )
+    const trigger = ocrTriggerOf(next)
+    form.ocrTriggerMode = trigger?.mode === 'always' ? 'always' : 'auto'
+    form.ocrMinChars = String(normalizeInt(trigger?.minChars, PREVIEW_OCR_MIN_CHARS_DEFAULT))
+    form.ocrMinLines = String(normalizeInt(trigger?.minLines, PREVIEW_OCR_MIN_LINES_DEFAULT))
+    // 引擎侧已归一化；这里再兜一层，防止旧引擎/异常数据把文本框渲染成 undefined。
+    form.ocrForceProcesses = Array.isArray(trigger?.forceProcesses)
+      ? trigger.forceProcesses.join(', ')
+      : ''
     for (const item of PREVIEW_SOURCE_ITEMS) {
       form.sources[item.key] = next.sources[item.key]?.enabled === true
     }
@@ -165,6 +250,11 @@ export function usePreviewConfigForm(options: {
     }, PREVIEW_SAVE_MESSAGE_MS)
   }
 
+  /** 是否还有未提交的输入（防抖窗口内）。回填服务端值时用来避免打断用户输入。 */
+  function hasPendingInput(): boolean {
+    return debounceTimer !== null || ocrNumberTimer !== null || textTimer !== null
+  }
+
   async function runSave(patch: PreviewPatch, revision: number): Promise<void> {
     saving.value = true
     const result = await options.save(patch)
@@ -172,7 +262,7 @@ export function usePreviewConfigForm(options: {
     if (result.ok) {
       saveTone.value = 'success'
       saveMessage.value = '已保存'
-      if (result.status !== undefined && revision === localRevision && debounceTimer === null) {
+      if (result.status !== undefined && revision === localRevision && !hasPendingInput()) {
         seed(result.status)
       }
     } else {
@@ -253,10 +343,78 @@ export function usePreviewConfigForm(options: {
     scheduleNumberSave()
   }
 
+  /** 下拉：策略改动立即提交（与采集模式、OCR 引擎的即时保存一致）。 */
+  function setOcrTriggerMode(value: string): void {
+    const mode: PreviewOcrTriggerMode = value === 'always' ? 'always' : 'auto'
+    form.ocrTriggerMode = mode
+    localRevision += 1
+    submit({ ocrTriggerMode: mode })
+  }
+
+  function setOcrMinChars(value: string): void {
+    form.ocrMinChars = value
+    scheduleOcrNumberSave()
+  }
+
+  function setOcrMinLines(value: string): void {
+    form.ocrMinLines = value
+    scheduleOcrNumberSave()
+  }
+
+  function commitOcrNumbers(): void {
+    ocrNumberTimer = null
+    if (!ocrTriggerSupported.value) return
+    if (ocrMinCharsError.value.length > 0) return
+    if (ocrMinLinesError.value.length > 0) return
+    const patch: PreviewPatch = {
+      ocrMinChars: parseNumber(form.ocrMinChars),
+      ocrMinLines: parseNumber(form.ocrMinLines),
+    }
+    localRevision += 1
+    submit(patch)
+  }
+
+  function scheduleOcrNumberSave(): void {
+    if (ocrNumberTimer !== null) clearTimeout(ocrNumberTimer)
+    ocrNumberTimer = setTimeout(() => {
+      commitOcrNumbers()
+    }, PREVIEW_NUMBER_DEBOUNCE_MS)
+  }
+
+  function commitForceProcesses(): void {
+    textTimer = null
+    if (!ocrTriggerSupported.value) return
+    const patch: PreviewPatch = {
+      ocrForceProcesses: parseForceProcesses(form.ocrForceProcesses),
+    }
+    localRevision += 1
+    submit(patch)
+  }
+
+  function scheduleForceProcessesSave(): void {
+    if (textTimer !== null) clearTimeout(textTimer)
+    textTimer = setTimeout(() => {
+      commitForceProcesses()
+    }, PREVIEW_TEXT_DEBOUNCE_MS)
+  }
+
+  function setOcrForceProcesses(value: string): void {
+    form.ocrForceProcesses = value
+    scheduleForceProcessesSave()
+  }
+
   function dispose(): void {
     if (debounceTimer !== null) {
       clearTimeout(debounceTimer)
       debounceTimer = null
+    }
+    if (ocrNumberTimer !== null) {
+      clearTimeout(ocrNumberTimer)
+      ocrNumberTimer = null
+    }
+    if (textTimer !== null) {
+      clearTimeout(textTimer)
+      textTimer = null
     }
     if (messageTimer !== null) {
       clearTimeout(messageTimer)
@@ -270,9 +428,12 @@ export function usePreviewConfigForm(options: {
     saveTone,
     saving,
     maxFramesSupported,
+    ocrTriggerSupported,
     intervalError,
     minIntervalError,
     maxFramesError,
+    ocrMinCharsError,
+    ocrMinLinesError,
     setEnabled,
     setCaptureMode,
     setOcrEngine,
@@ -280,6 +441,10 @@ export function usePreviewConfigForm(options: {
     setIntervalSeconds,
     setMinIntervalSeconds,
     setMaxFrames,
+    setOcrTriggerMode,
+    setOcrMinChars,
+    setOcrMinLines,
+    setOcrForceProcesses,
     dispose,
   }
 }

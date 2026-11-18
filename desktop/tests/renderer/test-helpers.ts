@@ -138,6 +138,7 @@ export function makePreviewStatus(overrides: Partial<PreviewStatus> = {}): Previ
       engine: 'winsdk',
       available: true,
       detail: '',
+      trigger: { mode: 'auto', minChars: 40, minLines: 0, forceProcesses: [] },
       engines: [
         { id: 'auto', label: '自动（优先系统 OCR）', available: true, detail: '', lang: '' },
         { id: 'winsdk', label: 'Windows 系统 OCR', available: true, detail: '', lang: 'zh-Hans' },
@@ -241,6 +242,7 @@ export function makePreviewFrameSummary(
     aligned: true,
     dedupedHits: 0,
     textHead: '可访问性树里的结构化文本：页面标题',
+    ocrSkipReason: '',
     ...overrides,
   }
 }

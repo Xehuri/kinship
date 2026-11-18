@@ -66,9 +66,12 @@ const {
   saveTone,
   saving,
   maxFramesSupported,
+  ocrTriggerSupported,
   intervalError,
   minIntervalError,
   maxFramesError,
+  ocrMinCharsError,
+  ocrMinLinesError,
 } = configForm
 
 /** 当前标签；默认「采集历史」。 */
@@ -397,12 +400,19 @@ function onKeydown(event: KeyboardEvent): void {
           :min-interval-error="minIntervalError"
           :max-frames-error="maxFramesError"
           :saving="saving"
+          :ocr-trigger-supported="ocrTriggerSupported"
+          :ocr-min-chars-error="ocrMinCharsError"
+          :ocr-min-lines-error="ocrMinLinesError"
           @update:capture-mode="configForm.setCaptureMode"
           @update:interval="configForm.setIntervalSeconds"
           @update:min-interval="configForm.setMinIntervalSeconds"
           @update:max-frames="configForm.setMaxFrames"
           @update:ocr-engine="configForm.setOcrEngine"
           @update:source="(key, value) => configForm.setSource(key, value)"
+          @update:ocr-trigger-mode="configForm.setOcrTriggerMode"
+          @update:ocr-min-chars="configForm.setOcrMinChars"
+          @update:ocr-min-lines="configForm.setOcrMinLines"
+          @update:ocr-force-processes="configForm.setOcrForceProcesses"
         />
       </div>
     </div>
