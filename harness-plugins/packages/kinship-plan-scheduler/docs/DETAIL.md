@@ -212,7 +212,9 @@ Delivery itself goes through `kinshipBridge.deliver(text)`: the bridge trims the
 text (empty -> 422 `invalid_message`), resolves the bound Session through its
 own `ensureBoundSession` (so a Session that a restart left live-less is resumed
 first), and sends it as a user message with source
-`{kind: "bridge", source: "plan-scheduler"}` on `next-turn`. The returned
+`{kind: "bridge", source: "plan-scheduler"}` on dsh's `next-step` boundary: a
+running turn picks the wake up at its next model request instead of waiting for
+the turn to end, and an idle Session is woken into a turn. The returned
 `sessionId` and `messageId` are checked; anything else is a delivery failure and
 takes the retry path. If the `kinship-bridge` row is missing, `deliver` throws
 `kinship bridge is unavailable` and the queue records it like any other failure.

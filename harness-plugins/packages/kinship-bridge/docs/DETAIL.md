@@ -26,6 +26,18 @@ the dsh Connection's authenticated `/api` channel (`/api/kinship/ui/state`,
 are refused for every principal but the owner. The four `/api/kinship/ui/plan*`
 routes are registered by `kinship-plan-scheduler`, not here.
 
+## Message delivery
+
+Every write path (`POST /v1/session/messages`, `POST /v1/inbox`, and the
+`kinshipBridge.deliver` service the plan scheduler calls) lands on dsh's
+`next-step` inbox boundary. That is the steering boundary a human message takes
+in the dsh UI: a running turn claims the message at its next model request and
+keeps going, so Kinship input joins the analysis already in progress instead of
+queueing behind it. An idle Session is woken by the same call and its first step
+claims the queue, so delivery never needs a separate turn. Inbox `class` values
+label the caller and change nothing about the boundary; the response `target`
+field therefore reports `next-step` for every class.
+
 ## Session lifecycle
 
 A harness restart empties the live agent registry while the durable binding

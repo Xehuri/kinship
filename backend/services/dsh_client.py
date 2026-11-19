@@ -40,6 +40,10 @@ Bridge 契约（插件侧 127.0.0.1:18765；Bearer 取 config dsh.token > dsh.to
     不匹配返回空列表。
   - send_message 保留 <Axeuh-home-system> 当前时间信封（与 Loom/opencode 逐字符
     同形；bridge 契约未声明由插件注入，故后端继续拥有该包装）。
+  - send_message 的投递边界是 **dsh 的 next-step（步骤边界）**，不是回合边界：
+    bridge 把消息插进正在运行回合的下一次模型请求（等同人在 dsh 界面输入消息的
+    steering），会话空闲时同一调用唤醒会话开回合。因此唤醒/任务消息与当前分析
+    同轮推进，不再排在当前回合之后。
   - agent/model_id/provider_id/directory 参数接受但忽略：dsh preset kinship 的模型
     与工具面由 preset 决定，无 per-message 选择。
   - 手动压缩：summarize_session 以**空 body** 转发 POST /v1/session/compact；
