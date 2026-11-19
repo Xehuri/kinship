@@ -408,7 +408,6 @@ export async function startBridgeServer(options: BridgeServerOptions): Promise<B
         const messageId = bound.session.send(
           text,
           source === undefined ? { kind: 'bridge' } : { kind: 'bridge', source },
-          'next-turn',
         )
         sendJson(response, 202, {
           accepted: true,
@@ -541,9 +540,6 @@ export async function startBridgeServer(options: BridgeServerOptions): Promise<B
       const text = stringField(body, 'text')
       const threadId = optionalStringField(body, 'thread_id')
       const bound = await ensureBoundSession(binding, host)
-      const target = wakeClass === 'interrupt' && bound.session.info().status === 'running'
-        ? 'next-step'
-        : 'next-turn'
       const id = bound.session.send(
         `[${wakeClass}] ${text}`,
         {
@@ -551,13 +547,15 @@ export async function startBridgeServer(options: BridgeServerOptions): Promise<B
           class: wakeClass,
           ...(threadId === undefined ? {} : { threadId }),
         },
-        target,
       )
       sendJson(response, 202, {
         accepted: true,
         id,
         class: wakeClass,
-        target,
+        // Inbox classes label the caller; they never move the delivery
+        // boundary, so every wake lands on the same next-step boundary as
+        // `POST /v1/session/messages`.
+        target: 'next-step',
         session_id: bound.id,
       })
       return

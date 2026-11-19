@@ -130,7 +130,10 @@ describe('kinship bridge deliver', () => {
       const result = await mounted.service.deliver('wake up for the plan')
 
       expect(agent.sent).toHaveLength(1)
-      expect(agent.sent[0]?.target).toBe('next-turn')
+      // A plan wake is steering input: it joins the running turn's next step
+      // and must still wake an idle Session, so both halves are pinned here.
+      expect(agent.sent[0]?.target).toBe('next-step')
+      expect(agent.sent[0]?.wakeup).toBe(true)
       expect(agent.sent[0]?.message.source).toMatchObject({
         kind: 'kinship:bridge',
         source: 'plan-scheduler',

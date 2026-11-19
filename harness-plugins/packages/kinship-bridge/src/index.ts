@@ -466,6 +466,10 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
      * Session is resolved through `ensureBoundSession` first, which resumes a
      * Session a harness restart left live-less instead of answering 409.
      *
+     * The wake lands on the same next-step boundary as every other Kinship
+     * message: a running turn picks it up at its next request instead of
+     * waiting for the turn to end, and an idle Session is woken into a turn.
+     *
      * @param text - message text; surrounding whitespace is trimmed.
      * @returns the bound Session id and the created message id.
      * @throws {BridgeError} `422 invalid_message` for whitespace-only text, or
@@ -477,11 +481,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         throw new BridgeError(422, 'invalid_message', 'Delivered text must be a non-empty string.')
       }
       const bound = await ensureBoundSession(binding, host)
-      const messageId = bound.session.send(
-        trimmed,
-        { kind: 'bridge', source: 'plan-scheduler' },
-        'next-turn',
-      )
+      const messageId = bound.session.send(trimmed, { kind: 'bridge', source: 'plan-scheduler' })
       return { sessionId: bound.session.info().id, messageId }
     },
     toolAuth: () => toolAuth.status(),

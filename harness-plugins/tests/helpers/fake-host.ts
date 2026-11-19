@@ -15,7 +15,6 @@ import type {
 export interface SentBridgeMessage {
   readonly text: string
   readonly source: BridgeMessageSource | undefined
-  readonly target: 'next-turn' | 'next-step'
 }
 
 export class FakeBridgeSession implements BridgeSession {
@@ -42,8 +41,8 @@ export class FakeBridgeSession implements BridgeSession {
     return { ...this.infoValue, status: this.statusValue }
   }
 
-  send(text: string, source: BridgeMessageSource | undefined, target: 'next-turn' | 'next-step'): string {
-    this.sent.push({ text, source, target })
+  send(text: string, source: BridgeMessageSource | undefined): string {
+    this.sent.push({ text, source })
     return `message-${String(this.sent.length)}`
   }
 

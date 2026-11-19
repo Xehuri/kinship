@@ -188,12 +188,20 @@ class CordisBridgeSession implements BridgeSession {
     return infoOf(this.ctx, this.agent)
   }
 
-  send(text: string, source: BridgeMessageSource | undefined, target: 'next-turn' | 'next-step'): string {
+  /**
+   * Deliver one message at the next step boundary.
+   *
+   * `next-step` is dsh's steering boundary: the running turn claims the
+   * message at its next model request and keeps going, so Kinship input joins
+   * the analysis already in progress. An idle agent is woken and its first
+   * step claims the same queue, so delivery never needs a separate turn.
+   */
+  send(text: string, source: BridgeMessageSource | undefined): string {
     const message = createUserMessage({
       content: [{ type: 'text', text }],
       source: messageSourceOf(source),
     })
-    this.agent.send(message, target, true)
+    this.agent.send(message, 'next-step', true)
     return String(message.id)
   }
 

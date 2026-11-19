@@ -85,7 +85,7 @@ describe('kinship-bridge Cordis wiring', () => {
       })
       expect(sent.status).toBe(202)
       expect(agent.sent).toHaveLength(1)
-      expect(agent.sent[0]?.target).toBe('next-turn')
+      expect(agent.sent[0]?.target).toBe('next-step')
       expect(JSON.stringify(agent.sent[0]?.message.content)).toContain('from cordis')
 
       const messages = await fetch(`${base}/v1/session/messages`, {

@@ -189,7 +189,6 @@ describe('bridge HTTP contract', () => {
     expect(session.sent[0]).toMatchObject({
       text: 'hello',
       source: { kind: 'bridge', source: 'qq' },
-      target: 'next-turn',
     })
 
     const status = await call(base, '/v1/session/status')
@@ -250,7 +249,7 @@ describe('bridge HTTP contract', () => {
     })
   })
 
-  it('accepts inbox classes and chooses the interrupt boundary', async () => {
+  it('labels inbox classes without moving the delivery boundary', async () => {
     const host = new FakeHost()
     const session = new FakeBridgeSession(sessionInfo('s1', { status: 'running' }))
     host.add(session)
@@ -267,8 +266,28 @@ describe('bridge HTTP contract', () => {
     expect(session.sent[0]).toMatchObject({
       text: '[interrupt] wake up',
       source: { kind: 'inbox', class: 'interrupt', threadId: 't1' },
-      target: 'next-step',
     })
+
+    const notify = await call(base, '/v1/inbox', {
+      method: 'POST',
+      body: JSON.stringify({ class: 'notify', text: 'digest ready' }),
+    })
+    expect(notify.status).toBe(202)
+    expect(notify.body).toMatchObject({ accepted: true, class: 'notify', target: 'next-step' })
+    expect(session.sent[1]).toMatchObject({
+      text: '[notify] digest ready',
+      source: { kind: 'inbox', class: 'notify' },
+    })
+
+    // The boundary is the same whether the turn is running or the Session is
+    // idle: an idle delivery wakes the driver into a turn on its own.
+    session.setStatus('idle')
+    const idle = await call(base, '/v1/inbox', {
+      method: 'POST',
+      body: JSON.stringify({ class: 'digest', text: 'while idle' }),
+    })
+    expect(idle.body).toMatchObject({ accepted: true, class: 'digest', target: 'next-step' })
+    expect(session.sent[2]).toMatchObject({ text: '[digest] while idle' })
 
     const invalid = await call(base, '/v1/inbox', {
       method: 'POST',

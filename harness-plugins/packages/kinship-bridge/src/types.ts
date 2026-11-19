@@ -85,10 +85,16 @@ export type BridgeMessageSource =
 export interface BridgeSession {
   info(): SessionInfo
   /**
-   * Deliver one user message. `target` selects the dsh inbox boundary.
+   * Deliver one user message into the nearest step boundary.
+   *
+   * Kinship messages are steering input, not queued turns: a message that
+   * arrives mid-turn must reach the next model request of that same turn, the
+   * way a human message sent from the dsh UI behaves. Delivery therefore
+   * always targets `next-step`; the host wakes an idle Session itself.
+   *
    * @returns the created message id.
    */
-  send(text: string, source: BridgeMessageSource | undefined, target: 'next-turn' | 'next-step'): string
+  send(text: string, source: BridgeMessageSource | undefined): string
   /** Abort the active turn; a no-op when the agent is idle. */
   abort(): { readonly wasRunning: boolean }
   /** Full committed event log, oldest first. */
