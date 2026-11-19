@@ -48,7 +48,7 @@
 
 1. 主窗口类名是 `WeChatMainWndForPC`（不是微信 4.x 的 `Qt5*`）。
 2. 会话被监听后会以独立 `ChatWnd` 窗口打开，发送/发文件必须用 `who=` 参数，读消息要走 `wxauto.elements.ChatWnd`。
-3. **附件真实落盘路径要靠找回**：wxauto 的 `savepic/savefile` 会打开图片查看器/另存为对话框，微信会把文件存到系统默认目录（实测 `C:\Users\KVMUSER\Documents`），而 `msg.content` 里给的是预测路径。网关用 `_resolve_media_path()` 按 14 位时间戳在收件目录 + Documents/Pictures/Desktop/Downloads 里找最近 30 分钟内同扩展名的文件，再复制进收件目录，然后把 `content` 归一成 `[图片]`/`[文件]`、`path` 指向收件目录里的真实文件。
+3. **附件真实落盘路径要靠找回**：wxauto 的 `savepic/savefile` 会打开图片查看器/另存为对话框，微信会把文件存到系统默认目录（实测 `C:\Users\KVMUSER\Documents`），而 `msg.content` 里给的是预测路径。网关用 `_resolve_media_path()` 在收件目录 + Documents/Pictures/Desktop/Downloads 里找文件：**有 14 位时间戳就只认同一个时间戳**（早期版本用宽松前缀，会把旧图当新图，已修），取 10 分钟内最新修改的那个，再 `_adopt_file()` 复制进收件目录；随后把 `content` 归一成 `[图片]`/`[文件]`、`path` 指向收件目录里的真实文件。
 4. `at_me` 判定：`@昵称`、`@所有人`、或内容含 U+2005（微信 @ 后的细空格）。
 
 ## 三、宿主侧：hxy kinship
@@ -87,7 +87,9 @@
 | 消息入库 | 私聊自测消息 → `messages.jsonl` 新增 `{"chat":"Xehuri","content":"中继自检 14:43",...}`；`wechat unread` 能读 |
 | 下载附件 | `wechat download --path 'C:\wcf\wxax\inbox\probe.txt'` → 落到 `data/wechat_inbox/2026-11-19/probe.txt`（44 字节） |
 | 群 @ 实时提醒 | 用户在群里 @ 账号发「@Xehuri 123456789」→ 中继日志 `14:42:07 触发任务: target=main-task prompt_chars=296`、`已提醒: 快乐一嘎子` |
-| 附件真实路径找回 | `_resolve_media_path` 把 `微信图片_20261119144218231231.jpg`（预测路径）解析成 `C:\Users\KVMUSER\Documents\微信图片_20261119144218.jpg`，并复制进 `C:\wcf\wxax\inbox` |
+| 附件真实路径找回 | `_resolve_media_path` 把预测路径解析成 Documents 里的真实文件：`微信图片_20261119144218.jpg`（561220 字节）与 `微信图片_20261119145104.jpg`（470071 字节）都正确认领进 `C:\wcf\wxax\inbox` |
+| 收到的图片自动落盘 | 用户在群里发的两张图：中继自动写成 `content=[图片]` + `path_local=.../2026-11-19/微信图片_*.jpg`，本地 `file` 确认是 1080x2400 JPEG；`wechat download --all` 只补未下载的附件 |
+| 中继存活 | 网关多次重启后中继自动续跑（PID 2737883），自检消息 5 秒内进 `messages.jsonl` |
 
 ## 五、运维
 
