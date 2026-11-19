@@ -61,6 +61,7 @@
 - 每条消息写入 `ai/data/wechat_inbox/messages.jsonl`。
 - 附件：`/api/file` 流式下载到 `ai/data/wechat_inbox/<YYYY-MM-DD>/`，写入 `path_local`；`content` 形如 Windows 路径时也当附件处理。
 - 判定：`type=friend` 且（`at_me` 或私聊）→ `context.trigger_task("main-task", prompt=<Axeuh-home-system>…【微信群@我】/【微信私聊】…)`；普通群消息只入库不提醒。
+- 未监听的会话（例如新好友私聊）由网关的**未读补抓线程**兜底：每 10 秒 `GetSessionList()` 找未读>0 且未被监听的会话（跳过腾讯新闻/微信团队/文件传输助手，每轮最多 2 个），读最近 N 条并入同一消息队列，`source=unread_watch`；中继照常按 @我/私聊规则决定是否提醒（2026-11-19 15:17 加）。
 - 20 秒心跳；网关异常指数退避（2s→60s），重连后靠 `id` 去重补漏。
 - 沙箱限制：`script_sandbox` 只允许白名单模块，`urllib.request/parse/error` 不在白名单（`urllib` 顶层在，子模块不在），所以 HTTP 用 `requests`。
 
@@ -90,6 +91,7 @@
 | 附件真实路径找回 | `_resolve_media_path` 把预测路径解析成 Documents 里的真实文件：`微信图片_20261119144218.jpg`（561220 字节）与 `微信图片_20261119145104.jpg`（470071 字节）都正确认领进 `C:\wcf\wxax\inbox` |
 | 收到的图片自动落盘 | 用户在群里发的两张图：中继自动写成 `content=[图片]` + `path_local=.../2026-11-19/微信图片_*.jpg`，本地 `file` 确认是 1080x2400 JPEG；`wechat download --all` 只补未下载的附件 |
 | 引用/@别人不误触 | 2026-11-19 15:09 修：25 条真实消息里 2 条误判（`@果理理\u2005猪`、`你人身攻击我\n引用  的消息 : @果理理\u2005猪`）修正为 false，真实 @我（含 `@Xehuri bot`）仍为 true；VM 上 `_at_me` 边界用例 7/7 PASS |
+| 私聊兜底补抓 | 2026-11-19 15:17 实测：好友「铭和硬质合金」私聊「你好」——网关日志 `[未读补抓] 铭和硬质合金`，中继 `已提醒: 铭和硬质合金 | 你好`，随后 agent 经 `/api/send` 回了消息 |
 | 中继存活 | 网关多次重启后中继自动续跑（PID 2737883），自检消息 5 秒内进 `messages.jsonl` |
 
 ## 五、运维
