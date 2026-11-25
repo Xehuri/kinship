@@ -10,6 +10,15 @@ Kinship / 知己文字品牌批（2026-10-24）：产品名、作者名与公开
 
 ### 新增
 
+- **OCR 触发默认值调整 + 预览数据可选上传（2026-11-25）**：用户要求「默认最少字符数为 0，最小行数为 7」「增加一个上传开关。将这些数据上传至服务端。需要上传状态，时间，内容等」。
+  - 默认值：`ocr_min_chars` 40 → **0**（不按字符数判断）、`ocr_min_lines` 0 → **7**（可访问性树文本非空行数 < 7 就跑 OCR）；引擎归一化、桌面映射兜底、表单默认值与文档同步。
+  - 可选上传（`upload_enabled`，默认关闭）：开启后引擎每成功存下一帧，就把文本与元数据（21 个字段：帧 id、时间、触发、应用、窗口标题、URL、结构化文本、OCR 文本、字数、文本来源、未跑 OCR 原因、元素数、变化率、对齐、合并次数、尺寸、是否截断）以 `type=pc_preview` 投递到现有 PC 采集上报队列。**不上传截图、缩略图或任何 base64 图像**；单条序列化 ≤16 KiB（超限按正文收缩并把 `truncated` 置 true）；去重命中不投递；投递异常只记日志、不影响存帧。关闭时不投递、统计保留。
+  - 分层：`pc_sensor/preview/` 仍不 import `uploader`/`transport`/`manager`（零上传静态检查继续守 token），上传只经组合根注入的 `upload_sink`；`manager` 新增 `enqueue_preview` 与批次结果回调，`uploader` 增加可选 `on_batch_result`（不改 flush 行为）。
+  - 后端：`POST /api/pc/sync` 识别 `type=pc_preview`，写入 `daily/<date>/pc_preview.jsonl`（不混进 `perception.jsonl`），响应新增 `preview_count`；新增 `services/preview_store.py`（非法日期 fail-loud、写失败返回 False）。
+  - 状态与界面：`preview.status.upload` 暴露 `enabled / enqueued / pending / last_enqueue_at / last_upload_at / last_error`；「采集设置」新增「上传到服务器」开关与状态行（已上传帧数 · 队列 · 最近时间 · 最近错误），旧引擎无该字段时整组隐藏；隐私口径从「永不上传」改为「默认只保存在本机内存，可开启上传（只传文本与元数据，不上传截图）」，`SettingsView` / `SetupView` / 设置面板 / 引擎 `PRIVACY_NOTICE` 四处同步。
+  - 验证：pc-sensor `pytest` **467 passed / 8 skipped**（+29，新增 `test_pc_preview_upload.py`）；后端 `test_pc_preview_ingest.py` **10 passed**、`pc/preview/perception` 子集 95 passed；桌面 `typecheck` exit 0、`vitest` **550 passed**（+9）、`xvfb-run playwright` **18 passed / 2 skipped**；真引擎 stdio 冒烟确认 `ocr.trigger` 默认 0/7、`upload` 六字段、`upload_enabled` patch 落盘与回显、stdout 全 JSON、退出码 0。
+  - 提交：`990a417`（后端落盘）、`ec1031a`（引擎默认值与上传）、`f545428`（类型/校验/映射/假引擎）、`0f959d0`（设置界面与隐私文案）、`39d83be`（e2e），文档随本提交。
+
 - **OCR 触发条件可配置（2026-11-19）**：用户反馈「增加 ocr 触发的条件配置。字数不太行，有些是链接，但不会触发，改成行数判断？」——原先只有 40 字门槛、终端名单与「读不到树」三种触发，链接/卡片类界面字数够但仍未覆盖内容时无法触发。
   - 引擎新增四项配置（`preview_config.json`，旧配置自动补默认）：`ocr_trigger_mode`（`auto` / `always`，默认 auto）、`ocr_min_chars`（0..4000，默认 40，0 表示不按字符数判断）、`ocr_min_lines`（0..400，默认 0 表示不启用，按可访问性树文本的非空行数算）、`ocr_force_processes`（≤20 项，额外强制 OCR 的进程名）。`_should_ocr` 改为七步：总是 OCR → 终端/强制名单 → 树文本为空 → 读不到树 → 字符数不足 → 行数不足 → 跳过。
   - 未触发原因写进帧字段 `ocr_skip`，例如「文本已够用：53 字 / 9 行（门槛 0 字 / 5 行）」「文本已够用：100 字（门槛 40 字）」「OCR 限流：距上次识别不足 8 秒，本帧跳过」，`preview.history` 摘要与 `preview.frame` 详情都带该字段；`preview.status.ocr.trigger` 回显当前四项配置。
