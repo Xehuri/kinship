@@ -503,7 +503,7 @@ describe('SettingsView', () => {
     const section = wrapper.find('#section-preview')
     expect(section.exists()).toBe(true)
     expect(section.text()).toContain('数据预览')
-    expect(section.text()).toContain('不上传服务器')
+    expect(section.text()).toContain('默认只保存在本机内存')
   })
 
   it('jumps to the data preview section from the sensor health strip', async () => {

@@ -32,9 +32,12 @@ export const PREVIEW_MIN_INTERVAL_MAX = 60
 export const PREVIEW_MAX_FRAMES_MIN = 1
 export const PREVIEW_MAX_FRAMES_MAX = 60
 
-/** OCR 触发条件的范围与默认值（与引擎侧配置一致）。 */
-export const PREVIEW_OCR_MIN_CHARS_DEFAULT = 40
-export const PREVIEW_OCR_MIN_LINES_DEFAULT = 0
+/**
+ * OCR 触发条件的范围与默认值（与引擎侧默认配置一致）。
+ * 默认最少 0 字、最少 7 行：0 字表示不按字符数判断，7 行表示非空行少于 7 行就跑 OCR。
+ */
+export const PREVIEW_OCR_MIN_CHARS_DEFAULT = 0
+export const PREVIEW_OCR_MIN_LINES_DEFAULT = 7
 export const PREVIEW_OCR_MIN_CHARS_MIN = 0
 export const PREVIEW_OCR_MIN_CHARS_MAX = 4000
 export const PREVIEW_OCR_MIN_LINES_MIN = 0
@@ -50,6 +53,8 @@ export function ocrTriggerOf(status: PreviewStatus | null): PreviewOcrTriggerCon
 
 export interface PreviewFormState {
   enabled: boolean
+  /** 上传到服务器（引擎 `upload_enabled`）；默认关闭。 */
+  uploadEnabled: boolean
   captureMode: PreviewCaptureMode
   ocrEngine: string
   intervalSeconds: string
@@ -123,6 +128,7 @@ export function usePreviewConfigForm(options: {
 }) {
   const form = reactive<PreviewFormState>({
     enabled: false,
+    uploadEnabled: false,
     captureMode: 'event',
     ocrEngine: 'auto',
     intervalSeconds: String(PREVIEW_INTERVAL_DEFAULT),
@@ -161,6 +167,9 @@ export function usePreviewConfigForm(options: {
 
   /** 能力探测：旧引擎的 `status.ocr.trigger` 缺失时整组隐藏。 */
   const ocrTriggerSupported = computed(() => ocrTriggerOf(options.status.value) !== null)
+
+  /** 能力探测：旧引擎的 `status.upload` 缺失时「上传到服务器」整组隐藏。 */
+  const uploadSupported = computed(() => typeof options.status.value?.upload !== 'undefined')
 
   const intervalError = computed(() =>
     rangeError(
@@ -206,6 +215,7 @@ export function usePreviewConfigForm(options: {
   function seed(next: PreviewStatus): void {
     const view = statusViewOf(next)
     form.enabled = next.enabled
+    form.uploadEnabled = next.upload?.enabled === true
     form.captureMode = next.captureMode === 'interval' ? 'interval' : 'event'
     const selected = next.ocr?.selected
     form.ocrEngine = typeof selected === 'string' && selected.length > 0 ? selected : 'auto'
@@ -285,6 +295,13 @@ export function usePreviewConfigForm(options: {
     form.enabled = value
     localRevision += 1
     submit({ enabled: value })
+  }
+
+  /** 「上传到服务器」开关：立即 patch `uploadEnabled`，失败回滚沿用统一机制。 */
+  function setUploadEnabled(value: boolean): void {
+    form.uploadEnabled = value
+    localRevision += 1
+    submit({ uploadEnabled: value })
   }
 
   function setCaptureMode(value: PreviewCaptureMode): void {
@@ -429,12 +446,14 @@ export function usePreviewConfigForm(options: {
     saving,
     maxFramesSupported,
     ocrTriggerSupported,
+    uploadSupported,
     intervalError,
     minIntervalError,
     maxFramesError,
     ocrMinCharsError,
     ocrMinLinesError,
     setEnabled,
+    setUploadEnabled,
     setCaptureMode,
     setOcrEngine,
     setSource,

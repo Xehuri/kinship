@@ -86,6 +86,9 @@ export type PreviewStatusView = PreviewStatus & {
   readonly counters: PreviewStatus['counters'] & PreviewCounterExtras
 }
 
+/** 上传状态视图（`status.upload`）；旧引擎缺失整块，界面按不支持隐藏。 */
+export type PreviewUploadStatusView = NonNullable<PreviewStatus['upload']>
+
 /** 历史摘要里附带的文本摘要（新引擎提供，旧引擎缺失）。 */
 export type PreviewFrameSummaryView = PreviewFrameSummary & {
   readonly textHead?: string

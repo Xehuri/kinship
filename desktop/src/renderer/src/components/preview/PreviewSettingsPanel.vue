@@ -15,6 +15,7 @@ import {
   PREVIEW_OCR_MIN_LINES_MAX,
   PREVIEW_OCR_MIN_LINES_MIN,
 } from './usePreviewConfigForm'
+import type { PreviewUploadStatusView } from './preview-shared'
 import { ocrEngineLabel, PREVIEW_SOURCE_ITEMS } from './preview-shared'
 
 interface SourceRow {
@@ -38,6 +39,12 @@ const props = defineProps<{
   ocrTriggerSupported: boolean
   ocrMinCharsError: string
   ocrMinLinesError: string
+  /** 上传到服务器开关的表单值（开关立即 patch）。 */
+  uploadEnabled: boolean
+  /** 上传状态（`status.upload`）；旧引擎缺失为 null。 */
+  uploadStatus: PreviewUploadStatusView | null
+  /** 能力探测：旧引擎没有 `status.upload` 时整组隐藏。 */
+  uploadSupported: boolean
 }>()
 
 const emit = defineEmits<{
@@ -51,6 +58,7 @@ const emit = defineEmits<{
   (event: 'update:ocr-min-chars', value: string): void
   (event: 'update:ocr-min-lines', value: string): void
   (event: 'update:ocr-force-processes', value: string): void
+  (event: 'update:upload-enabled', value: boolean): void
 }>()
 
 const disabled = computed(() => props.status === null)
@@ -90,14 +98,50 @@ const ocrNote = computed(() => {
   return engine.length > 0 ? `实际生效引擎：${engine}` : 'OCR 可用，等待首次识别。'
 })
 
+/** 隐私提示标题：开启上传后不能再写「仅本机」，改成「上传已开启（仅文本）」。 */
+const privacyTitle = computed(() =>
+  props.uploadStatus?.enabled === true ? '上传已开启（仅文本）' : '默认仅本机',
+)
+
 const privacyText = computed(() => {
   const text = props.status?.privacy?.trim() ?? ''
   return text.length > 0
     ? text
-    : '屏幕帧、结构化文本、OCR、应用时长、剪贴板与活跃度只保存在本机内存，不上传服务器，也不写入磁盘。'
+    : '屏幕帧、结构化文本、OCR、应用时长、剪贴板与活跃度默认只保存在本机内存；开启上传后只上传文本与元数据，不上传截图；所有数据都不写入磁盘。'
 })
 
 const engineOptions = computed<readonly PreviewOcrEngine[]>(() => props.ocrEngines)
+
+function uploadCount(value: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.trunc(value) : 0
+}
+
+/**
+ * 上传状态行三态（契约 §5.1）：
+ * - 关闭：`未开启上传；数据只在本机内存。`
+ * - 开启：`已上传 N 帧 · 队列 M 条 · 最近 <时间或 —>`
+ * - 有错误：在开启文案后追加 ` · 最近错误：<原因>`，并用警示色。
+ */
+const uploadStatusText = computed(() => {
+  const upload = props.uploadStatus
+  if (upload === null || upload.enabled !== true) return '未开启上传；数据只在本机内存。'
+  const lastUploadAt = typeof upload.lastUploadAt === 'string' ? upload.lastUploadAt.trim() : ''
+  const parts = [
+    `已上传 ${uploadCount(upload.enqueued)} 帧`,
+    `队列 ${uploadCount(upload.pending)} 条`,
+    `最近 ${lastUploadAt.length > 0 ? lastUploadAt : '—'}`,
+  ]
+  const error = typeof upload.lastError === 'string' ? upload.lastError.trim() : ''
+  if (error.length > 0) parts.push(`最近错误：${error}`)
+  return parts.join(' · ')
+})
+
+const uploadStatusTone = computed<'ok' | 'neutral' | 'danger'>(() => {
+  const upload = props.uploadStatus
+  if (upload === null || upload.enabled !== true) return 'neutral'
+  const error = typeof upload.lastError === 'string' ? upload.lastError.trim() : ''
+  return error.length > 0 ? 'danger' : 'ok'
+})
 
 function inputValue(event: Event): string {
   const target = event.target
@@ -325,6 +369,38 @@ function onOcrTriggerModeChange(event: Event): void {
       </p>
     </section>
 
+    <section
+      v-if="uploadSupported"
+      class="preview-settings__upload"
+      aria-label="上传到服务器"
+    >
+      <div class="preview-settings__upload-row">
+        <div class="preview-settings__upload-text">
+          <span class="preview-settings__upload-label">上传到服务器</span>
+          <small class="preview-settings__upload-hint">
+            默认关闭。开启后把每次采集的文本与元数据上传到服务器。
+          </small>
+        </div>
+        <ToggleSwitch
+          :model-value="uploadEnabled"
+          label="上传到服务器"
+          test-id="preview-upload-enabled"
+          :disabled="disabled"
+          @update:model-value="emit('update:upload-enabled', $event)"
+        />
+      </div>
+      <p class="preview-settings__upload-note">
+        只上传文本与元数据（时间、触发、应用/窗口/网址、结构化文本、OCR 文本、字数、来源），不上传截图或缩略图。走现有 PC 采集上报通道。
+      </p>
+      <p
+        class="preview-settings__upload-status"
+        :data-tone="uploadStatusTone"
+        data-test="preview-upload-status"
+      >
+        {{ uploadStatusText }}
+      </p>
+    </section>
+
     <div class="preview-settings__sources">
       <div v-for="row in sourceRows" :key="row.key" class="preview-settings__source">
         <div class="preview-settings__source-text">
@@ -352,7 +428,7 @@ function onOcrTriggerModeChange(event: Event): void {
     </div>
 
     <p class="notice notice--accent preview-settings__privacy" data-test="preview-privacy">
-      <strong>仅本机，不上传</strong>
+      <strong>{{ privacyTitle }}</strong>
       {{ privacyText }}
     </p>
 
@@ -417,6 +493,63 @@ function onOcrTriggerModeChange(event: Event): void {
 .preview-settings__force {
   grid-column: 1 / -1;
   max-width: 560px;
+}
+
+.preview-settings__upload {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border);
+}
+
+.preview-settings__upload-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.preview-settings__upload-text {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.preview-settings__upload-label {
+  color: var(--ink);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+.preview-settings__upload-hint {
+  color: var(--text-faint);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
+.preview-settings__upload-note {
+  margin: 0;
+  color: var(--text-faint);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+}
+
+.preview-settings__upload-status {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.preview-settings__upload-status[data-tone='ok'] {
+  color: var(--success-ink);
+}
+
+.preview-settings__upload-status[data-tone='danger'] {
+  color: var(--danger-ink);
 }
 
 .preview-settings__sources {

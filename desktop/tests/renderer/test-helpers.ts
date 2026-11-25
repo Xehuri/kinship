@@ -105,6 +105,48 @@ export function makeSensorStatus(overrides: Partial<SensorStatus> = {}): SensorS
   }
 }
 
+/**
+ * 上传状态（契约 §4.1）。用 `PreviewStatus['upload']` 推导，不在测试里重复声明形状；
+ * 共享类型缺失时这里会直接报缺类型，避免测试与契约各写一份。
+ */
+type PreviewUploadStatusFixture = NonNullable<PreviewStatus['upload']>
+
+/** 默认关闭态：未开启上传，所有计数与时间为空。 */
+export function makePreviewUploadStatus(
+  overrides: Partial<PreviewUploadStatusFixture> = {},
+): PreviewUploadStatusFixture {
+  return {
+    enabled: false,
+    enqueued: 0,
+    pending: 0,
+    lastEnqueueAt: '',
+    lastUploadAt: '',
+    lastError: '',
+    ...overrides,
+  }
+}
+
+/** 开启且正常：已上传若干帧、队列有积压、有最近上传时间。 */
+export function makePreviewUploadEnabledStatus(
+  overrides: Partial<PreviewUploadStatusFixture> = {},
+): PreviewUploadStatusFixture {
+  return makePreviewUploadStatus({
+    enabled: true,
+    enqueued: 12,
+    pending: 2,
+    lastEnqueueAt: '2026-11-25T11:20:00+08:00',
+    lastUploadAt: '2026-11-25T11:20:03+08:00',
+    ...overrides,
+  })
+}
+
+/** 开启但最近一次投递/发送失败。 */
+export function makePreviewUploadErrorStatus(
+  overrides: Partial<PreviewUploadStatusFixture> = {},
+): PreviewUploadStatusFixture {
+  return makePreviewUploadEnabledStatus({ lastError: '连接服务器超时', ...overrides })
+}
+
 export function makePreviewStatus(overrides: Partial<PreviewStatus> = {}): PreviewStatus {
   return {
     enabled: true,
@@ -138,7 +180,7 @@ export function makePreviewStatus(overrides: Partial<PreviewStatus> = {}): Previ
       engine: 'winsdk',
       available: true,
       detail: '',
-      trigger: { mode: 'auto', minChars: 40, minLines: 0, forceProcesses: [] },
+      trigger: { mode: 'auto', minChars: 0, minLines: 7, forceProcesses: [] },
       engines: [
         { id: 'auto', label: '自动（优先系统 OCR）', available: true, detail: '', lang: '' },
         { id: 'winsdk', label: 'Windows 系统 OCR', available: true, detail: '', lang: 'zh-Hans' },
@@ -168,6 +210,7 @@ export function makePreviewStatus(overrides: Partial<PreviewStatus> = {}): Previ
       },
     },
     lastFrameAt: '2026-11-18T12:30:00+08:00',
+    upload: makePreviewUploadStatus(),
     ...overrides,
   }
 }

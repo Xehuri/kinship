@@ -316,7 +316,7 @@ async function enterMain(): Promise<void> {
             <SensorConfigFields :form="sensorForm" :server-url="sensorServerUrl">
               <template #actions>
                 <p class="setup-preview-hint" data-test="setup-preview-hint">
-                  数据预览在桌面设置页的「数据预览」分区查看；预览数据只保存在本机内存，不上传服务器。
+                  数据预览在桌面设置页的「数据预览」分区查看；预览数据默认只保存在本机内存，可在该页「采集设置」里开启上传（只传文本与元数据）。
                 </p>
                 <button
                   type="button"

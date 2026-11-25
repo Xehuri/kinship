@@ -21,6 +21,8 @@ import {
   makePreviewHistory,
   makePreviewStatus,
   makePreviewUiaSnapshot,
+  makePreviewUploadEnabledStatus,
+  makePreviewUploadErrorStatus,
   makePreviewWindowEntry,
   makePreviewWindows,
   removeDesktopApi,
@@ -137,6 +139,30 @@ function statusWithoutOcrTrigger(): PreviewStatus {
   const next: OcrStatusWithTrigger = { ...baseOcrStatus() }
   delete next.trigger
   return makePreviewStatus({ ocr: next })
+}
+
+/** `ocr.trigger` 的原始形状：门槛字段可缺失（旧引擎/异常数据）。 */
+interface OcrTriggerRaw {
+  readonly mode: 'auto' | 'always'
+  readonly minChars?: number
+  readonly minLines?: number
+  readonly forceProcesses: readonly string[]
+}
+
+/** 模拟旧状态：`ocr.trigger` 存在但缺少 minChars/minLines（表单应按默认 0 / 7 兜底）。 */
+function statusWithMissingOcrThresholds(): PreviewStatus {
+  const next = {
+    ...baseOcrStatus(),
+    trigger: { mode: 'auto', forceProcesses: [] } as OcrTriggerRaw,
+  } as OcrStatusWithTrigger
+  return makePreviewStatus({ ocr: next })
+}
+
+/** 模拟旧引擎：`status.upload` 缺失（能力探测应按不支持隐藏整组）。 */
+function statusWithoutUpload(): PreviewStatus {
+  const next = { ...makePreviewStatus() }
+  delete next.upload
+  return next
 }
 
 const mounted: VueWrapper[] = []
@@ -306,8 +332,8 @@ describe('DataPreviewPanel 结构', () => {
 
     await switchTab(wrapper, 'settings')
     expectOnlyPanel(wrapper, 'settings')
-    expect(wrapper.find('[data-test="preview-privacy"]').text()).toContain('仅本机')
-    expect(wrapper.find('[data-test="preview-privacy"]').text()).toContain('不上传')
+    // 上传默认关闭：隐私提示标题写「默认仅本机」，不写死「不上传」。
+    expect(wrapper.find('[data-test="preview-privacy"]').text()).toContain('默认仅本机')
     expect(wrapper.find('[data-test="preview-capture-mode"]').exists()).toBe(true)
     expect(wrapper.find('[data-test="preview-interval"]').exists()).toBe(true)
     expect(wrapper.find('[data-test="preview-ocr-engine"]').exists()).toBe(true)
@@ -832,6 +858,169 @@ describe('数据预览 OCR 触发条件设置', () => {
     }
     expect(panelOf(wrapper, 'settings').text()).not.toContain('OCR 触发条件')
     expect(wrapper.find('[data-test="preview-ocr-engine"]').exists()).toBe(true)
+  })
+
+  it('OCR 触发门槛默认值改为 0 字 / 7 行，服务端缺字段时同样兜底', async () => {
+    const defaults = await mountPanel(makePreviewApi())
+    await switchTab(defaults, 'settings')
+
+    const defaultChars = defaults.find('[data-test="preview-ocr-min-chars"]')
+    const defaultLines = defaults.find('[data-test="preview-ocr-min-lines"]')
+    expect((defaultChars.element as HTMLInputElement).value).toBe('0')
+    expect((defaultLines.element as HTMLInputElement).value).toBe('7')
+
+    const legacy = await mountPanel(
+      makePreviewApi({
+        getPreviewStatus: vi.fn().mockResolvedValue({
+          ok: true,
+          data: statusWithMissingOcrThresholds(),
+        }),
+      }),
+    )
+    await switchTab(legacy, 'settings')
+
+    const legacyChars = legacy.find('[data-test="preview-ocr-min-chars"]')
+    const legacyLines = legacy.find('[data-test="preview-ocr-min-lines"]')
+    expect((legacyChars.element as HTMLInputElement).value).toBe('0')
+    expect((legacyLines.element as HTMLInputElement).value).toBe('7')
+  })
+})
+
+describe('数据预览上传到服务器设置', () => {
+  it('渲染上传开关与关闭态状态行，点击立即下发 uploadEnabled', async () => {
+    const api = makePreviewApi({
+      savePreviewConfig: vi.fn().mockResolvedValue({
+        ok: true,
+        data: makePreviewStatus({ upload: makePreviewUploadEnabledStatus() }),
+      }),
+    })
+    const wrapper = await mountPanel(api)
+    await switchTab(wrapper, 'settings')
+
+    const toggle = wrapper.find('[data-test="preview-upload-enabled"]')
+    expect(toggle.exists()).toBe(true)
+    expect(toggle.attributes('aria-checked')).toBe('false')
+    expect(toggle.attributes('aria-label')).toBe('上传到服务器')
+
+    const panelText = panelOf(wrapper, 'settings').text()
+    expect(panelText).toContain('上传到服务器')
+    expect(panelText).toContain('默认关闭。开启后把每次采集的文本与元数据上传到服务器。')
+    expect(panelText).toContain('只上传文本与元数据')
+    expect(panelText).toContain('不上传截图或缩略图')
+
+    const statusLine = wrapper.find('[data-test="preview-upload-status"]')
+    expect(statusLine.text()).toBe('未开启上传；数据只在本机内存。')
+    expect(statusLine.attributes('data-tone')).toBe('neutral')
+
+    await toggle.trigger('click')
+    await flushPromises()
+
+    expect(api.savePreviewConfig).toHaveBeenLastCalledWith({ uploadEnabled: true })
+    // 保存成功后按引擎返回状态回填：开关切到开启、状态行显示计数。
+    expect(wrapper.find('[data-test="preview-upload-enabled"]').attributes('aria-checked')).toBe(
+      'true',
+    )
+    expect(wrapper.find('[data-test="preview-upload-status"]').attributes('data-tone')).toBe('ok')
+  })
+
+  it('状态行三态：关闭 / 正常 / 最近错误', async () => {
+    const closed = await mountPanel(makePreviewApi())
+    await switchTab(closed, 'settings')
+    expect(closed.find('[data-test="preview-upload-status"]').text()).toBe(
+      '未开启上传；数据只在本机内存。',
+    )
+
+    const running = await mountPanel(
+      makePreviewApi({
+        getPreviewStatus: vi.fn().mockResolvedValue({
+          ok: true,
+          data: makePreviewStatus({ upload: makePreviewUploadEnabledStatus() }),
+        }),
+      }),
+    )
+    await switchTab(running, 'settings')
+    const normal = running.find('[data-test="preview-upload-status"]')
+    expect(normal.text()).toBe('已上传 12 帧 · 队列 2 条 · 最近 2026-11-25T11:20:03+08:00')
+    expect(normal.attributes('data-tone')).toBe('ok')
+
+    const failing = await mountPanel(
+      makePreviewApi({
+        getPreviewStatus: vi.fn().mockResolvedValue({
+          ok: true,
+          data: makePreviewStatus({ upload: makePreviewUploadErrorStatus() }),
+        }),
+      }),
+    )
+    await switchTab(failing, 'settings')
+    const broken = failing.find('[data-test="preview-upload-status"]')
+    expect(broken.text()).toBe(
+      '已上传 12 帧 · 队列 2 条 · 最近 2026-11-25T11:20:03+08:00 · 最近错误：连接服务器超时',
+    )
+    expect(broken.attributes('data-tone')).toBe('danger')
+  })
+
+  it('开启但还没上传成功时最近时间显示破折号', async () => {
+    const wrapper = await mountPanel(
+      makePreviewApi({
+        getPreviewStatus: vi.fn().mockResolvedValue({
+          ok: true,
+          data: makePreviewStatus({
+            upload: makePreviewUploadEnabledStatus({ pending: 3, lastUploadAt: '' }),
+          }),
+        }),
+      }),
+    )
+    await switchTab(wrapper, 'settings')
+
+    expect(wrapper.find('[data-test="preview-upload-status"]').text()).toBe(
+      '已上传 12 帧 · 队列 3 条 · 最近 —',
+    )
+  })
+
+  it('旧引擎没有 status.upload 时整组隐藏', async () => {
+    const wrapper = await mountPanel(
+      makePreviewApi({
+        getPreviewStatus: vi.fn().mockResolvedValue({ ok: true, data: statusWithoutUpload() }),
+      }),
+    )
+    await switchTab(wrapper, 'settings')
+
+    expect(wrapper.find('[data-test="preview-upload-enabled"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="preview-upload-status"]').exists()).toBe(false)
+    expect(panelOf(wrapper, 'settings').text()).not.toContain('上传到服务器')
+  })
+
+  it('隐私提示标题随上传开关切换，兜底文案不再承诺不上传', async () => {
+    const off = await mountPanel(
+      makePreviewApi({
+        getPreviewStatus: vi.fn().mockResolvedValue({
+          ok: true,
+          data: makePreviewStatus({ privacy: '' }),
+        }),
+      }),
+    )
+    await switchTab(off, 'settings')
+
+    const offNotice = off.find('[data-test="preview-privacy"]')
+    expect(offNotice.text()).toContain('默认仅本机')
+    expect(offNotice.text()).not.toContain('上传已开启')
+    expect(offNotice.text()).toContain(
+      '屏幕帧、结构化文本、OCR、应用时长、剪贴板与活跃度默认只保存在本机内存；开启上传后只上传文本与元数据，不上传截图；所有数据都不写入磁盘。',
+    )
+
+    const on = await mountPanel(
+      makePreviewApi({
+        getPreviewStatus: vi.fn().mockResolvedValue({
+          ok: true,
+          data: makePreviewStatus({ privacy: '', upload: makePreviewUploadEnabledStatus() }),
+        }),
+      }),
+    )
+    await switchTab(on, 'settings')
+
+    const onNotice = on.find('[data-test="preview-privacy"]')
+    expect(onNotice.text()).toContain('上传已开启（仅文本）')
+    expect(onNotice.text()).not.toContain('默认仅本机')
   })
 })
 

@@ -12,7 +12,11 @@ import PreviewSettingsPanel from './preview/PreviewSettingsPanel.vue'
 import PreviewTabs from './preview/PreviewTabs.vue'
 import PreviewToolbar from './preview/PreviewToolbar.vue'
 import { usePreviewConfigForm } from './preview/usePreviewConfigForm'
-import type { PreviewCounterItem, PreviewTabKey } from './preview/preview-shared'
+import type {
+  PreviewCounterItem,
+  PreviewTabKey,
+  PreviewUploadStatusView,
+} from './preview/preview-shared'
 import { formatClock, statusViewOf } from './preview/preview-shared'
 
 const props = withDefaults(
@@ -67,6 +71,7 @@ const {
   saving,
   maxFramesSupported,
   ocrTriggerSupported,
+  uploadSupported,
   intervalError,
   minIntervalError,
   maxFramesError,
@@ -99,6 +104,9 @@ const lightboxLoading = ref(false)
 const lightboxClose = ref<HTMLButtonElement | null>(null)
 
 const ocrEngines = computed<readonly PreviewOcrEngine[]>(() => status.value?.ocr?.engines ?? [])
+
+/** 上传状态（`status.upload`）；旧引擎缺失为 null，设置面板整组隐藏。 */
+const uploadStatus = computed<PreviewUploadStatusView | null>(() => status.value?.upload ?? null)
 
 const counters = computed<readonly PreviewCounterItem[]>(() => {
   const view = statusViewOf(status.value)
@@ -403,6 +411,9 @@ function onKeydown(event: KeyboardEvent): void {
           :ocr-trigger-supported="ocrTriggerSupported"
           :ocr-min-chars-error="ocrMinCharsError"
           :ocr-min-lines-error="ocrMinLinesError"
+          :upload-enabled="form.uploadEnabled"
+          :upload-status="uploadStatus"
+          :upload-supported="uploadSupported"
           @update:capture-mode="configForm.setCaptureMode"
           @update:interval="configForm.setIntervalSeconds"
           @update:min-interval="configForm.setMinIntervalSeconds"
@@ -413,6 +424,7 @@ function onKeydown(event: KeyboardEvent): void {
           @update:ocr-min-chars="configForm.setOcrMinChars"
           @update:ocr-min-lines="configForm.setOcrMinLines"
           @update:ocr-force-processes="configForm.setOcrForceProcesses"
+          @update:upload-enabled="configForm.setUploadEnabled"
         />
       </div>
     </div>
