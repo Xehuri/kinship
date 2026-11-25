@@ -68,7 +68,7 @@ class TestPcSyncEventDateBucket:
 
         # Then: 端点成功接收全部 3 条
         assert resp.status_code == 200
-        assert resp.json() == {"success": True, "count": 3, "total": 3}
+        assert resp.json() == {"success": True, "count": 3, "total": 3, "preview_count": 0}
         assert len(captured_appends) == 3
         # 全部沿用 auto_type=False（不回归旧行为）
         assert all(c["auto_type"] is False for c in captured_appends)
