@@ -14,6 +14,7 @@ import time
 import pytest
 
 from pc_sensor import ipc
+from pc_sensor.preview.service import PRIVACY_NOTICE
 from pc_sensor.transport import CandidateError
 
 from test_pc_preview_fakes import (
@@ -542,7 +543,7 @@ def test_preview_status_shape(preview):
     result = handler.dispatch(request(30, "preview.status"))["result"]
 
     assert result["ok"] is True
-    assert result["privacy"] == "所有预览数据仅保存在本机内存，不上传服务器"
+    assert result["privacy"] == PRIVACY_NOTICE
     assert result["interval_seconds"] == 60
     assert result["capture_mode"] == "event"
     assert result["min_interval_seconds"] == 3

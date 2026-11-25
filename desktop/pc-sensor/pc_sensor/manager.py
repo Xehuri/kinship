@@ -172,6 +172,9 @@ class SensorManager:
             config_path: pc_sensor_config.json 路径
         """
         self.config_path = config_path
+        # 可选上传（预览文本与元数据）的统计：只在状态里回显，不存正文
+        self._preview_last_upload_at = ""
+        self._preview_last_error = ""
         # PC-M7：配置与内存密码分开保存，密码绝不进入 _cfg
         self._cfg, self._password = _ensure_config(config_path)
         # 设备身份兜底：agent_id 保证非空；agent_name 缺省时取 Windows 计算机名
@@ -229,6 +232,7 @@ class SensorManager:
             ssl_ca_file=str(self._cfg.get("ssl_ca_file", "") or ""),
             auth_token=str(self._cfg.get("backend_token", "") or ""),
             transport=transport,
+            on_batch_result=self._on_upload_batch,
         )
         if transport.has_candidates:
             self.uploader.server_url = transport.current_url
@@ -441,6 +445,67 @@ class SensorManager:
             "queue_size": self.uploader.buffer_size,
             "current_endpoint": self.uploader.current_endpoint,
         }
+
+    # ---- 可选上传（预览文本与元数据，契约 §2.2） ----
+
+    def enqueue_preview(self, event: dict[str, Any]) -> bool:
+        """把一条预览上传事件放进上报队列，返回是否入队成功。
+
+        数据源（``pc_sensor/preview/``）只经组合根注入的回调调用本方法，
+        自己不认识上报链路。未配置上报目标（没有 server_url / 候选端点）时
+        不排队也不报错，返回 False 让预览侧记一条可展示的原因。
+        """
+        if not isinstance(event, dict):
+            return False
+        try:
+            if not self.uploader.destination_configured:
+                self._preview_last_error = "未配置上报服务器地址，预览数据未入队"
+                return False
+            self.uploader.enqueue(event)
+        except Exception as e:  # noqa: BLE001 - 投递失败绝不影响预览采集
+            self._preview_last_error = f"预览数据入队异常: {e}"
+            logger.warning("预览数据入队异常: %s", e)
+            return False
+        return True
+
+    def upload_stats(self) -> dict[str, Any]:
+        """预览上传的队列侧统计（契约 §2.4 的 pending / last_upload_at / last_error）。
+
+        投递成功帧数由预览侧统计（谁调用 sink 谁计数），本方法只给上报队列
+        自己的三个数：待发条数、最近一次含预览事件的批次发送成功时间、
+        最近一次失败原因（成功发送后清空）。
+        """
+        try:
+            pending = int(self.uploader.buffer_size)
+        except Exception:  # noqa: BLE001 - 队列大小读取失败按 0 处理
+            pending = 0
+        return {
+            "pending": pending,
+            "last_upload_at": str(self._preview_last_upload_at or ""),
+            "last_error": str(self._preview_last_error or ""),
+        }
+
+    def _on_upload_batch(self, batch: list[dict], sent: bool) -> None:
+        """上报批次结果回调：只关心含 ``pc_preview`` 的批次（契约 §2.4）。
+
+        发送成功（含服务端明确拒绝、无需重试的 4xx）时记录最近上传时间并清空
+        错误；可恢复失败时记一条可展示的中文原因，等下次 flush 重试。
+        """
+        if not isinstance(batch, list):
+            return
+        has_preview = any(
+            isinstance(event, dict) and event.get("type") == "pc_preview"
+            for event in batch
+        )
+        if not has_preview:
+            return
+        if sent:
+            self._preview_last_upload_at = datetime.now(CST).isoformat(
+                timespec="seconds"
+            )
+            self._preview_last_error = ""
+        else:
+            self._preview_last_error = "预览数据上报失败，等待重试"
 
     # ---- 主循环 ----
 

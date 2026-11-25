@@ -14,7 +14,7 @@ import logging
 import threading
 import time
 import ssl
-from typing import Optional
+from typing import Callable, Optional
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 from urllib.parse import urljoin
@@ -54,6 +54,7 @@ class Uploader:
         ssl_ca_file: str = "",
         auth_token: str = "",
         transport: Optional[TransportSelector] = None,
+        on_batch_result: Optional[Callable[[list[dict], bool], None]] = None,
     ):
         """
         Args:
@@ -70,6 +71,10 @@ class Uploader:
                 不再用账号密码登录，适合配置长期有效的服务 Token。
             transport: 端点选择器（可选）。提供时按健康探测结果选择上报基地址；
                 未提供时完全沿用 server_url 行为。
+            on_batch_result: 批次结果回调（可选）：``(batch, sent)``，每次 flush
+                尝试发送一批后调用；``sent=True`` 表示该批已处理完毕（发送成功，
+                或服务端明确拒绝、无需重试），``False`` 表示可恢复失败、已放回
+                队列等待重试。回调异常只记日志，不影响上报。
         """
         self.server_url = server_url.rstrip("/")
         self.username = username
@@ -82,6 +87,8 @@ class Uploader:
         # 静态 Token 被服务端拒绝后置位，避免反复用它无效重试
         self._auth_token_rejected = False
         self.transport = transport
+        # 批次结果回调（可选）：给上层统计「最近一次发送成功时间 / 失败原因」用
+        self._on_batch_result = on_batch_result
 
         self._token: Optional[str] = None
         self._token_expiry: float = 0  # time.monotonic 值
@@ -273,7 +280,9 @@ class Uploader:
             batch = self._buffer[:]
             self._buffer.clear()
 
-        if not self._send_batch(batch):
+        sent = self._send_batch(batch)
+        self._notify_batch_result(batch, sent)
+        if not sent:
             # PC-M2：发送失败不丢数据，整批放回队首，并限制队列上限
             with self._lock:
                 self._buffer = batch + self._buffer
@@ -285,6 +294,16 @@ class Uploader:
                         overflow,
                     )
                     del self._buffer[:overflow]
+
+    def _notify_batch_result(self, batch: list[dict], sent: bool) -> None:
+        """把批次结果通知给可选回调；不改变 flush 的行为与返回值。"""
+        callback = self._on_batch_result
+        if callback is None:
+            return
+        try:
+            callback(batch, bool(sent))
+        except Exception as e:  # noqa: BLE001 - 统计回调失败绝不影响上报
+            logger.warning("上报批次结果回调异常: %s", e)
 
     @property
     def buffer_size(self) -> int:

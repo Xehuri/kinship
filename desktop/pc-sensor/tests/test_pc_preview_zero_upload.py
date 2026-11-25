@@ -1,5 +1,9 @@
 # -*- coding: utf-8 -*-
-"""预览包零上传静态检查：源码不得引用上报链路或对外网络客户端。"""
+"""预览包守线静态检查：源码不得直接依赖上报链路或对外网络客户端。
+
+可选的「上传到服务器」（``upload_enabled``）不是本包的依赖：预览包只调用
+组合根注入的投递回调（``upload_sink``），自己既不认识上报链路，也不发请求。
+"""
 
 import pathlib
 import re
@@ -40,6 +44,7 @@ def test_preview_package_has_expected_modules():
 
 
 def test_preview_sources_have_no_upload_or_network_references():
+    """包内不出现上报链路/网络客户端的任何 token（可选上传只经注入回调）。"""
     for path in sorted(PREVIEW_DIR.glob("*.py")):
         source = path.read_text(encoding="utf-8")
         for token in FORBIDDEN_TOKENS:

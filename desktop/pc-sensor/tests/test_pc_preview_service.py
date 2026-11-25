@@ -236,6 +236,8 @@ def test_capture_saves_frame_with_text_sources(tmp_path):
     """一帧包含触发原因、文本来源、UIA 摘要与元素表。"""
     uia = FakeUia(text="可访问性树文本：" + "界面元素" * 12)
     service = make_service(tmp_path, uia=uia)
+    # 默认 OCR 触发门槛是 0 字 / 7 行：单行树文本会跑 OCR，这里关掉行数门槛
+    service.update_config({"ocr_min_lines": 0})
     assert service.capture_once() is True
     frames = service.frames(5)["frames"]
     assert len(frames) == 1

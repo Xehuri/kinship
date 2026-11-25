@@ -497,7 +497,7 @@ class RpcHandler:
         logger.info("设备配对完成，上报配置已更新")
         return {"success": True, "config": new_config}
 
-    # ---- 本地数据预览（零上传） ----
+    # ---- 本地数据预览（可选上传，默认关闭） ----
 
     def _preview_status(self, _params: dict[str, Any]) -> dict[str, Any]:
         """预览状态（契约 §3.1）。"""

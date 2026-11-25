@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""本地数据预览服务：事件驱动调度、同帧配对与只读快照（零上传、仅内存）。
+"""本地数据预览服务：事件驱动调度、同帧配对与只读快照（仅内存、默认不上传）。
 
 采集模型（借鉴 screenpipe 的取舍，见 desktop/pc-sensor/README.md）：
 
@@ -9,8 +9,9 @@
   至少间隔 ``min_interval_seconds``，避免打字、动画造成采集风暴。
 - **文本优先**：先读 Windows UI Automation 可访问性树；树文本"薄"、终端类
   应用或读不到树时才回退 OCR。触发条件可配置（``ocr_trigger_mode`` /
-  ``ocr_min_chars`` / ``ocr_min_lines`` / ``ocr_force_processes``）：默认按
-  字符数判断，也可按非空行数判断或每帧都跑 OCR；未跑 OCR 的原因写入帧的
+  ``ocr_min_chars`` / ``ocr_min_lines`` / ``ocr_force_processes``）：默认不按
+  字符数判断（``ocr_min_chars = 0``）、非空行数少于 7 就跑 OCR
+  （``ocr_min_lines = 7``），也可改成每帧都跑；未跑 OCR 的原因写入帧的
   ``ocr_skip``。
 - **同帧配对**：采集前后各取一次焦点窗口，不一致就丢弃文本并在帧上标记
   ``aligned=False``，避免把上一个窗口的文字配到新窗口的截图上。
@@ -19,7 +20,10 @@
 - **省 CPU**：调度线程每 0.5 秒 tick；快速源每 2 秒采样；画面变化探针每 3 秒抓
   一帧做 64x36 灰度差异；OCR 有最小间隔与像素指纹缓存。
 
-预览数据只保存在本机内存，不上传、不落盘（只有 ``preview_config.json`` 可落盘）。
+预览数据默认只保存在本机内存，不上传、不落盘（只有 ``preview_config.json``
+可落盘）。可选的「上传到服务器」开关（``upload_enabled``，默认关闭）打开后，
+每存入一帧就把**文本与元数据**（绝不包含缩略图或整图）交给注入的投递回调；
+本包不直接依赖上报链路，也没有任何网络客户端。
 """
 
 import copy
@@ -60,13 +64,21 @@ from .windows import (
 logger = logging.getLogger("pc_sensor.preview.service")
 
 # 预览数据隐私说明（页面横幅与状态接口共用）
-PRIVACY_NOTICE = "所有预览数据仅保存在本机内存，不上传服务器"
+PRIVACY_NOTICE = (
+    "所有预览数据默认只保存在本机内存；可在设置里开启上传，开启后只上传"
+    "文本与元数据（时间、触发、应用/窗口/网址、结构化文本、OCR 文本、字数、来源），"
+    "不上传截图或缩略图。"
+)
 
 # 最终文本上限（UIA 树文本 + OCR 文本再截断）
 TEXT_MAX_CHARS = 4000
+# 可选上传：帧文本字段各自的字符上限（与帧文本上限一致）
+UPLOAD_TEXT_MAX_CHARS = TEXT_MAX_CHARS
+# 可选上传：单条事件序列化（UTF-8）后的字节上限（契约 §2.2：16 KiB）
+UPLOAD_EVENT_MAX_BYTES = 16 * 1024
 # UI Automation 文本少于该字符数视为"薄文本"，需要 OCR 兜底
-# （旧常量，保留作 ocr_min_chars 的默认值）
-MIN_UIA_CHARS = 40
+# （旧常量，保留作 ocr_min_chars 的默认值：0 = 不按字符数判断）
+MIN_UIA_CHARS = 0
 # 帧上附带的结构化节点条数上限（供界面展示元素表；详情视图需要较多节点）
 ELEMENTS_PREVIEW_LIMIT = 120
 # OCR 最小间隔（秒）：两个触发之间太近就复用上一次结果或跳过 OCR
@@ -125,8 +137,10 @@ DEFAULT_PREVIEW_CONFIG: dict[str, Any] = {
     "ocr_scale": 0,
     "ocr_trigger_mode": "auto",
     "ocr_min_chars": MIN_UIA_CHARS,
-    "ocr_min_lines": 0,
+    "ocr_min_lines": 7,
     "ocr_force_processes": [],
+    # 可选上传：默认关闭；打开后只把文本与元数据交给注入的投递回调
+    "upload_enabled": False,
     "sources": {
         "screen": True,
         "ocr": True,
@@ -292,6 +306,111 @@ def frame_summary(frame: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _event_size(event: dict[str, Any]) -> int:
+    """事件序列化后的 UTF-8 字节数（契约 §2.2 的 16 KiB 口径）。"""
+    try:
+        return len(json.dumps(event, ensure_ascii=False).encode("utf-8"))
+    except Exception:  # noqa: BLE001 - 序列化失败按超限处理
+        return UPLOAD_EVENT_MAX_BYTES + 1
+
+
+def _fit_upload_event(event: dict[str, Any]) -> dict[str, Any]:
+    """把上传事件收到 16 KiB 以内（契约 §2.2）。
+
+    正文先各自按 ``UPLOAD_TEXT_MAX_CHARS``（4000 字）截断；若序列化后仍超过
+    ``UPLOAD_EVENT_MAX_BYTES``（16 KiB，中文正文按 UTF-8 三字节计很容易超），
+    再按 3/4 逐轮收缩正文，并把 ``payload.truncated`` 置 true。
+    """
+    payload = event.get("payload")
+    if not isinstance(payload, dict):
+        return event
+    text = str(payload.get("text") or "")
+    ocr_text = str(payload.get("ocr_text") or "")
+    text_cap = min(len(text), UPLOAD_TEXT_MAX_CHARS)
+    ocr_cap = min(len(ocr_text), UPLOAD_TEXT_MAX_CHARS)
+    payload["text"] = text[:text_cap]
+    payload["ocr_text"] = ocr_text[:ocr_cap]
+    payload["text_chars"] = len(payload["text"])
+    while _event_size(event) > UPLOAD_EVENT_MAX_BYTES and (text_cap or ocr_cap):
+        text_cap = int(text_cap * 3 / 4)
+        ocr_cap = int(ocr_cap * 3 / 4)
+        payload["text"] = text[:text_cap]
+        payload["ocr_text"] = ocr_text[:ocr_cap]
+        payload["text_chars"] = len(payload["text"])
+        payload["truncated"] = True
+    # 元数据本身异常大时的兜底（窗口标题 / 网址 / 触发细节都有上限）
+    for field, limit in (("title", 512), ("url", 512), ("trigger_detail", 256)):
+        if _event_size(event) <= UPLOAD_EVENT_MAX_BYTES:
+            break
+        value = str(payload.get(field) or "")
+        if len(value) > limit:
+            payload[field] = value[:limit]
+            payload["truncated"] = True
+    return event
+
+
+def _event_hms(ts: str, fallback: datetime) -> str:
+    """从帧 ts 取 ``HH:MM:SS``（与上报事件的 ``t`` 字段同口径）；解析失败用当前时间。"""
+    try:
+        return datetime.fromisoformat(str(ts or "")).strftime("%H:%M:%S")
+    except (TypeError, ValueError):
+        return fallback.strftime("%H:%M:%S")
+
+
+def build_upload_event(
+    frame: dict[str, Any],
+    *,
+    at: datetime | None = None,
+) -> dict[str, Any]:
+    """把一帧预览记录压成上传事件（契约 §2.2：纯文本 + 元数据，无图像）。
+
+    Args:
+        frame: ``_capture_screen`` 存入的完整帧记录（含缩略图与文本）。
+        at: 事件时刻兜底（帧 ts 不可解析时用于 ``t``）。
+
+    Returns:
+        ``{"type": "pc_preview", "t": "HH:MM:SS", "t_iso": "<帧 ts>", "payload": {...}}``。
+        payload **不含** ``thumb`` / JPEG / 任何 base64 图像；``text`` 与
+        ``ocr_text`` 各不超过 4000 字，整条事件序列化后不超过 16 KiB。
+    """
+    record = frame if isinstance(frame, dict) else {}
+    uia = record.get("uia")
+    ocr = record.get("ocr")
+    uia_info = uia if isinstance(uia, dict) else {}
+    ocr_info = ocr if isinstance(ocr, dict) else {}
+    moment = at if at is not None else _now()
+    payload: dict[str, Any] = {
+        "frame_id": str(record.get("id") or ""),
+        "ts": str(record.get("ts") or ""),
+        "process": str(record.get("process") or ""),
+        "title": str(record.get("title") or ""),
+        "url": str(uia_info.get("url") or ""),
+        "trigger": str(record.get("trigger") or ""),
+        "trigger_detail": str(record.get("trigger_detail") or ""),
+        "text_source": str(record.get("text_source") or ""),
+        "text": str(record.get("text") or ""),
+        "text_chars": _clamp_int(record.get("text_chars"), 0, 2**31 - 1, 0),
+        "ocr_engine": str(ocr_info.get("engine") or ""),
+        "ocr_text": str(ocr_info.get("text") or ""),
+        "ocr_ms": _clamp_int(ocr_info.get("ms"), 0, 2**31 - 1, 0),
+        "ocr_skip": str(record.get("ocr_skip") or ""),
+        "elements": _clamp_int(uia_info.get("elements"), 0, 2**31 - 1, 0),
+        "change_ratio": _clamp_float(record.get("change_ratio"), 0.0, 1.0, 0.0),
+        "aligned": bool(record.get("aligned", True)),
+        "deduped_hits": _clamp_int(record.get("deduped_hits"), 0, 2**31 - 1, 0),
+        "width": _clamp_int(record.get("width"), 0, 2**31 - 1, 0),
+        "height": _clamp_int(record.get("height"), 0, 2**31 - 1, 0),
+        "truncated": False,
+    }
+    event = {
+        "type": "pc_preview",
+        "t": _event_hms(payload["ts"], moment),
+        "t_iso": payload["ts"] or _iso(moment),
+        "payload": payload,
+    }
+    return _fit_upload_event(event)
+
+
 def _normalize_skip_processes(raw: Any) -> list[str]:
     """归一化隐私进程名单：去空白、去重、限长限数量。"""
     if not isinstance(raw, (list, tuple)):
@@ -368,6 +487,8 @@ def _normalize_config(raw: Any) -> dict[str, Any]:
         return config
     if "enabled" in raw:
         config["enabled"] = bool(raw.get("enabled"))
+    if "upload_enabled" in raw:
+        config["upload_enabled"] = bool(raw.get("upload_enabled"))
     mode = str(raw.get("capture_mode") or "").strip().lower()
     config["capture_mode"] = mode if mode in CAPTURE_MODES else DEFAULT_PREVIEW_CONFIG["capture_mode"]
     config["interval_seconds"] = _clamp_int(
@@ -458,6 +579,7 @@ class PreviewService:
         uia: Any | None = None,
         windows: Any | None = None,
         on_frame: Callable[[dict[str, Any]], None] | None = None,
+        upload_sink: Callable[[dict[str, Any]], Any] | None = None,
     ) -> None:
         """创建服务但不启动调度线程。
 
@@ -467,6 +589,9 @@ class PreviewService:
                 （测试用），默认使用真实平台实现。
             windows: 窗口枚举器替身（``preview.windows`` 用），缺省用 Windows 实现。
             on_frame: 新帧存入后的回调（事件推送用）；只接收摘要，异常会被吞掉。
+            upload_sink: 可选上传的投递回调（组合根注入）；只在
+                ``upload_enabled`` 为真且成功存入新帧后调用，参数是上传事件
+                dict。返回 ``False`` 视为入队失败，抛异常只记日志。
         """
         self._config_path = str(config_path or "")
         self._lock = threading.RLock()
@@ -483,6 +608,12 @@ class PreviewService:
         self._uia = uia if uia is not None else UiaReader()
         self._windows = windows if windows is not None else WindowEnumerator()
         self._frame_listener = on_frame
+        self._upload_sink = upload_sink
+        self._upload_status_provider: Callable[[], dict[str, Any]] | None = None
+        # 可选上传统计（本次进程启动以来累计；关闭开关时保留，供界面回显）
+        self._upload_delivered = 0
+        self._upload_last_delivered_at = ""
+        self._upload_error = ""
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         # 采集与探针基线
@@ -581,6 +712,7 @@ class PreviewService:
                 "ocr_min_chars",
                 "ocr_min_lines",
                 "ocr_force_processes",
+                "upload_enabled",
             ):
                 if key in payload:
                     merged[key] = payload[key]
@@ -994,6 +1126,8 @@ class PreviewService:
         self._last_capture_error = ""
         # 只在新帧真的存入后推送事件；去重命中已在上面提前返回
         self._notify_frame(frame_summary(frame))
+        # 可选上传也只在成功存帧后投递（去重命中不产生新帧，不投递）
+        self._publish_frame(frame)
         return frame_id
 
     # ---- 帧事件 ----
@@ -1016,6 +1150,73 @@ class PreviewService:
             listener(summary)
         except Exception as e:  # noqa: BLE001 - 事件推送失败绝不影响采集
             logger.warning("推送预览帧事件失败: %s", e)
+
+    # ---- 可选上传 ----
+
+    def set_upload_sink(
+        self,
+        sink: Callable[[dict[str, Any]], Any] | None,
+    ) -> None:
+        """注册可选上传的投递回调（线程安全）；传 None 取消注册。
+
+        回调只接收上传事件 dict（``{"type": "pc_preview", "t", "t_iso",
+        "payload"}``），不接收图像；返回 ``False`` 表示入队失败。
+        """
+        with self._lock:
+            self._upload_sink = sink
+
+    def set_upload_status_provider(
+        self,
+        provider: Callable[[], dict[str, Any]] | None,
+    ) -> None:
+        """注册 ``status.upload`` 的拼装回调（组合根注入）。
+
+        预览包不直接依赖上报链路，队列待发条数与最近发送时间由组合根
+        （``pc_sensor_app.py``）从采集管理器取得后拼成本函数的返回值。
+        """
+        with self._lock:
+            self._upload_status_provider = provider
+
+    def upload_stats(self) -> dict[str, Any]:
+        """可选上传的投递统计（字段名中性，契约字段由组合根拼装）。
+
+        Returns:
+            ``{"enabled", "delivered", "last_delivered_at", "last_error"}``；
+            关闭开关后不清零，仍返回累计值。
+        """
+        with self._lock:
+            return {
+                "enabled": bool(self._config.get("upload_enabled")),
+                "delivered": int(self._upload_delivered),
+                "last_delivered_at": str(self._upload_last_delivered_at or ""),
+                "last_error": str(self._upload_error or ""),
+            }
+
+    def _publish_frame(self, frame: dict[str, Any]) -> None:
+        """把新帧的文本与元数据投递给上传回调（关闭时什么都不做）。
+
+        只在成功存入新帧后调用（去重命中不产生新帧）。投递失败只记原因与
+        日志，绝不写盘、绝不发起任何网络请求、也不影响存帧与帧事件。
+        """
+        with self._lock:
+            enabled = bool(self._config.get("upload_enabled"))
+            sink = self._upload_sink
+        if not enabled or not callable(sink):
+            return
+        event = build_upload_event(frame, at=_now())
+        try:
+            accepted = sink(event)
+        except Exception as e:  # noqa: BLE001 - 投递异常绝不影响采集
+            logger.warning("推送预览上传事件失败（不影响采集）: %s", e)
+            return
+        if accepted is False:
+            with self._lock:
+                self._upload_error = "预览数据投递失败：上报通道未就绪"
+            return
+        with self._lock:
+            self._upload_delivered += 1
+            self._upload_last_delivered_at = _iso(_now())
+            self._upload_error = ""
 
     def _finish_capture(self, image: Any, text_hash: str) -> None:
         """一次采集尝试结束后的公共收尾（基线、时间戳、待处理触发）。"""
@@ -1437,7 +1638,29 @@ class PreviewService:
             "counters": self._store.counters(),
             "triggers": self._store.triggers(),
             "last_frame_at": self._store.last_frame_at(),
+            "upload": self._upload_status(),
         }
+
+    def _upload_status(self) -> dict[str, Any]:
+        """可选上传的状态块（契约 §2.4）；字段名由组合根拼装。
+
+        预览包内不出现上报链路的名字：本方法只取配置里的开关与投递统计，
+        把完整字段的拼装交给组合根注入的回调；没有注入回调时只回
+        ``enabled``，桌面端按缺字段给安全默认。
+        """
+        stats = self.upload_stats()
+        with self._lock:
+            provider = self._upload_status_provider
+        block: dict[str, Any] = {}
+        if callable(provider):
+            try:
+                produced = provider()
+            except Exception as e:  # noqa: BLE001 - 状态拼装失败只记日志
+                logger.warning("读取预览上传状态失败: %s", e)
+                produced = None
+            if isinstance(produced, dict):
+                block = dict(produced)
+        return {"enabled": bool(stats["enabled"]), **block}
 
     def frames(self, limit: int = 12) -> dict[str, Any]:
         """最近若干帧（含缩略图、文本与元素表，不含全图）。"""

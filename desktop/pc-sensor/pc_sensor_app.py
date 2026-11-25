@@ -32,7 +32,7 @@ from typing import Any
 from pc_sensor import SensorManager, default_device_name  # pyright: ignore[reportImplicitRelativeImport]
 from pc_sensor import ipc  # pyright: ignore[reportImplicitRelativeImport]
 
-# 本地数据预览（零上传、只存本机内存）：导入失败不得阻断采集端启动
+# 本地数据预览（默认不上传、只存本机内存）：导入失败不得阻断采集端启动
 try:
     from pc_sensor.preview.service import PreviewService  # pyright: ignore[reportImplicitRelativeImport]
 except Exception:  # noqa: BLE001 - 预览模块异常时降级为不可用
@@ -370,10 +370,73 @@ def aggregate_pc_events(events: list[dict], cutoff_seconds: int | None = None) -
 
 
 # ============================================================
-# 本地数据预览（零上传：数据只存本机内存，配置只写 preview_config.json）
+# 本地数据预览（数据只存本机内存 + 配置写 preview_config.json；
+# 可选的「上传到服务器」默认关闭，打开后只上传文本与元数据）
 # ============================================================
 
 _preview_service: Any = None
+
+
+def preview_upload_sink(event: dict[str, Any]) -> bool:
+    """预览上传投递回调：把事件交给采集管理器的上报队列（组合根）。
+
+    Returns:
+        是否入队成功。管理器尚未创建（采集配置还没初始化）时返回 False，
+        不抛异常；异常只记日志，绝不影响预览采集。
+    """
+    manager = _pc_sensor_manager
+    if manager is None:
+        return False
+    enqueue = getattr(manager, "enqueue_preview", None)
+    if not callable(enqueue):
+        return False
+    try:
+        return bool(enqueue(event))
+    except Exception as e:  # noqa: BLE001 - 投递失败绝不影响预览采集
+        logger.warning("预览数据投递失败（不影响采集）: %s", e)
+        return False
+
+
+def preview_upload_status(service: Any) -> dict[str, Any]:
+    """拼装 ``preview.status.upload``（契约 §2.4 的六个字段）。
+
+    - ``enqueued`` / ``last_enqueue_at``：预览服务自己的投递统计；
+    - ``pending`` / ``last_upload_at``：采集管理器的上报队列统计；
+    - ``last_error``：优先取上报队列的失败原因，其次取预览投递失败原因；
+    - ``enabled``：预览配置里的开关（由调用方回填，见 ``_preview_upload_status``）。
+    """
+    stats: dict[str, Any] = {}
+    if service is not None:
+        getter = getattr(service, "upload_stats", None)
+        if callable(getter):
+            try:
+                stats = dict(getter() or {})
+            except Exception as e:  # noqa: BLE001 - 统计读取失败按空处理
+                logger.debug("读取预览上传统计失败: %s", e)
+    queue_stats: dict[str, Any] = {}
+    manager = _pc_sensor_manager
+    if manager is not None:
+        getter = getattr(manager, "upload_stats", None)
+        if callable(getter):
+            try:
+                queue_stats = dict(getter() or {})
+            except Exception as e:  # noqa: BLE001 - 队列统计失败按空处理
+                logger.debug("读取上报队列统计失败: %s", e)
+    last_error = str(queue_stats.get("last_error") or "") or str(
+        stats.get("last_error") or ""
+    )
+    return {
+        "enqueued": int(stats.get("delivered") or 0),
+        "pending": int(queue_stats.get("pending") or 0),
+        "last_enqueue_at": str(stats.get("last_delivered_at") or ""),
+        "last_upload_at": str(queue_stats.get("last_upload_at") or ""),
+        "last_error": last_error,
+    }
+
+
+def _preview_upload_status() -> dict[str, Any]:
+    """``status.upload`` 的完整状态块（含 enabled，由预览服务的配置决定）。"""
+    return preview_upload_status(_preview_service)
 
 
 def get_preview_service() -> Any:
@@ -382,9 +445,12 @@ def get_preview_service() -> Any:
     if _preview_service is None:
         if PreviewService is None:
             raise RuntimeError("本地数据预览模块不可用")
-        _preview_service = PreviewService(
-            os.path.join(DATA_DIR, "preview_config.json")
+        service = PreviewService(
+            os.path.join(DATA_DIR, "preview_config.json"),
+            upload_sink=preview_upload_sink,
         )
+        service.set_upload_status_provider(_preview_upload_status)
+        _preview_service = service
     return _preview_service
 
 
@@ -397,8 +463,13 @@ def set_preview_service(service: Any | None) -> None:
 def _safe_start_preview() -> None:
     """启动本地数据预览服务；任何失败只告警，不影响采集与上报。"""
     try:
-        get_preview_service().start()
-        logger.info("本地数据预览服务已启动（零上传，仅本机内存）")
+        service = get_preview_service()
+        cfg = service.config if hasattr(service, "config") else {}
+        service.start()
+        logger.info(
+            "本地数据预览服务已启动（上传到服务器：%s）",
+            "已开启" if (cfg or {}).get("upload_enabled") else "默认关闭",
+        )
     except Exception as e:  # noqa: BLE001 - 预览失败绝不影响采集端
         logger.warning("启动本地数据预览服务失败（不影响采集）: %s", e)
 
@@ -557,7 +628,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         target=_safe_start_manager, daemon=True, name="pc-sensor-start"
     ).start()
 
-    # 本地数据预览服务（零上传；启动失败只告警，不影响采集与上报）
+    # 本地数据预览服务（可选上传默认关闭；启动失败只告警，不影响采集与上报）
     _safe_start_preview()
 
     # 父进程看门狗：父进程消失即退出；stdin EOF 是同一语义的兜底

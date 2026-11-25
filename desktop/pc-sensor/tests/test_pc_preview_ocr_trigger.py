@@ -24,11 +24,11 @@ from test_pc_preview_fakes import (
 WHITE = (255, 255, 255)
 GRAY = (128, 128, 128)
 
-# 默认触发配置（契约 §1.1 / §1.4）
+# 默认触发配置（契约 §1.1 / §1.4：min_chars=0 不按字符数判断、min_lines=7）
 DEFAULT_TRIGGER = {
     "mode": "auto",
-    "min_chars": 40,
-    "min_lines": 0,
+    "min_chars": 0,
+    "min_lines": 7,
     "force_processes": [],
 }
 
@@ -55,10 +55,11 @@ def test_trigger_config_defaults(tmp_path):
     config = service.config
 
     assert config["ocr_trigger_mode"] == "auto"
-    assert config["ocr_min_chars"] == 40
-    assert config["ocr_min_lines"] == 0
+    assert config["ocr_min_chars"] == 0
+    assert config["ocr_min_lines"] == 7
     assert config["ocr_force_processes"] == []
-    assert DEFAULT_PREVIEW_CONFIG["ocr_min_chars"] == MIN_UIA_CHARS == 40
+    assert DEFAULT_PREVIEW_CONFIG["ocr_min_chars"] == MIN_UIA_CHARS == 0
+    assert DEFAULT_PREVIEW_CONFIG["ocr_min_lines"] == 7
     assert {
         "ocr_trigger_mode",
         "ocr_min_chars",
@@ -78,8 +79,8 @@ def test_old_config_file_gets_trigger_defaults(tmp_path):
     service = PreviewService(str(path))
 
     assert service.config["ocr_trigger_mode"] == "auto"
-    assert service.config["ocr_min_chars"] == 40
-    assert service.config["ocr_min_lines"] == 0
+    assert service.config["ocr_min_chars"] == 0
+    assert service.config["ocr_min_lines"] == 7
     assert service.config["ocr_force_processes"] == []
 
 
@@ -142,8 +143,8 @@ def test_config_patch_invalid_values_fall_back_to_default(tmp_path):
     )
 
     assert updated["ocr_trigger_mode"] == "auto"
-    assert updated["ocr_min_chars"] == 40
-    assert updated["ocr_min_lines"] == 0
+    assert updated["ocr_min_chars"] == 0
+    assert updated["ocr_min_lines"] == 7
     assert updated["ocr_force_processes"] == []
 
 
@@ -184,7 +185,8 @@ def test_should_ocr_force_process_and_terminal(tmp_path):
     """第 2 步：强制进程名单（basename、不区分大小写）与内置终端名单都跑 OCR。"""
     service = _service(tmp_path)
     rich_text = "界面文本" * 100
-    service.update_config({"ocr_force_processes": ["notepad.exe"]})
+    # 关掉行数门槛，单独验证第 2 步（默认门槛是 7 行）
+    service.update_config({"ocr_min_lines": 0, "ocr_force_processes": ["notepad.exe"]})
 
     assert service._should_ocr(
         r"C:\Windows\System32\NOTEPAD.EXE", rich_text, object(), service.config
@@ -258,6 +260,8 @@ def test_capture_skip_reason_without_line_gate(tmp_path):
     text = "字" * 100
     ocr = FakeOcrChain()
     service = _service(tmp_path, uia=FakeUia(text=text), ocr_chain=ocr)
+    # 默认门槛是 0 字 / 7 行；这里显式给出字符门槛并关掉行数门槛
+    service.update_config({"ocr_min_chars": 40, "ocr_min_lines": 0})
 
     assert service.capture_once("manual") is True
 
@@ -409,6 +413,8 @@ def test_status_ocr_trigger_reflects_patch(tmp_path):
 def test_history_and_frame_record_carry_ocr_skip(tmp_path):
     """history 摘要与 frame 完整记录都带 ocr_skip 字段。"""
     service = _service(tmp_path, uia=FakeUia(text="字" * 100))
+    # 默认 0 字 / 7 行门槛会让单行文本跑 OCR；显式关掉行数门槛来验证跳过文案
+    service.update_config({"ocr_min_lines": 0})
     assert service.capture_once("manual") is True
 
     summary = service.history()["frames"][0]

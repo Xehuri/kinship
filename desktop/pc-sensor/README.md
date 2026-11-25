@@ -1,8 +1,9 @@
 # Kinship 采集引擎（PC Sensor）
 
 运行在 Windows 上的 PC 状态采集引擎：采集前台窗口、无人/锁屏状态上报后端；
-另有一组**只在本机内存**的数据预览源（屏幕帧 + UI Automation 结构化文本 + OCR、
-剪贴板、输入活跃度、应用时长），在桌面端设置页里展示，不上传服务器。
+另有一组**默认只在本机内存**的数据预览源（屏幕帧 + UI Automation 结构化文本 + OCR、
+剪贴板、输入活跃度、应用时长），在桌面端设置页里展示；预览数据可**选择**上传
+（默认关闭，开启后只上传文本与元数据，不含截图）。
 
 > 2026-11-18 起本组件不再是独立应用：它由 **Windows 桌面端**（`desktop/`）以子进程方式内置，
 > 两者通过 **stdin/stdout 行分隔 JSON-RPC** 通讯，**不监听任何本机端口，也没有 `pc_config` 网页**。
@@ -14,8 +15,9 @@
 - 无人检测（空闲超过阈值判定为无人）
 - 屏幕锁屏 / 解锁检测
 - 数据上报（`POST /api/pc/sync`）与 SPA 认证代理（`auth.token`）
-- 本地数据预览（零上传）：事件驱动采集、屏幕帧 + 变化检测、**UI Automation
-  结构化文本**、可切换 OCR 引擎、剪贴板、输入活跃度、前台应用时间线
+- 本地数据预览（默认不上传）：事件驱动采集、屏幕帧 + 变化检测、**UI Automation
+  结构化文本**、可切换 OCR 引擎、剪贴板、输入活跃度、前台应用时间线；可选上传
+  （`upload_enabled`，默认关闭）把每帧的文本与元数据送进现有上报队列
 - stdio JSON-RPC：配置读写、启停、登录测试、日志尾部、配对、预览数据（含采集历史 /
   单帧详情 / 立即采集 / 顶层窗口枚举）
 
@@ -103,10 +105,11 @@ python pc_sensor_app.py --stdio --data-dir /tmp/pc-sensor-data
 配置由桌面端设置页写入并在保存后通过 RPC 生效；密码明文不落盘（只保留 DPAPI 密文），
 `backend_token` 仍按既有明文落盘设计（公开导出前需复核）。
 
-## 本地数据预览（零上传）
+## 本地数据预览（默认不上传）
 
-预览数据**不进上报链路、不写磁盘、不联网**：只保存在引擎进程内存，桌面端设置页
-「数据预览」分区展示；用户可以关闭总开关或单个数据源。
+预览数据**不写磁盘、默认不联网**：只保存在引擎进程内存，桌面端设置页「数据预览」
+分区展示；用户可以关闭总开关或单个数据源。可选的「上传到服务器」开关默认关闭，
+打开后只把每帧的**文本与元数据**送进现有 PC 上报队列（不含任何截图，见「可选上传」）。
 
 ### 采集模型（借鉴 screenpipe 的取舍）
 
@@ -126,7 +129,9 @@ python pc_sensor_app.py --stdio --data-dir /tmp/pc-sensor-data
 - **文本优先**：先读 UI Automation 可访问性树（应用名 / 窗口标题 / URL / 元素树）；
   树文本为空 / 少于 `ocr_min_chars` 字符 / 少于 `ocr_min_lines` 个非空行、终端类应用
   （Windows Terminal、cmd、PowerShell、WezTerm 等）或读不到树时才回退 OCR；
-  触发条件可配置（见「OCR 触发条件」）。`text_source` 标记 `uia` / `ocr` / `hybrid` / `none`。
+  触发条件可配置（见「OCR 触发条件」）。默认 `ocr_min_chars=0`（不按字符数判断）、
+  `ocr_min_lines=7`（非空行数少于 7 就跑 OCR）。`text_source` 标记
+  `uia` / `ocr` / `hybrid` / `none`。
 - **同帧配对**：采集前后各取一次焦点窗口，不一致就丢弃文本并在帧上标 `aligned=false`。
 - **内容去重**：软触发的文本 hash 与上一帧相同则不写新帧，事件挂到上一帧（`deduped_hits` 累加）；
   硬检查点不去重，保证时间线有检查点。
@@ -186,7 +191,46 @@ ocr{engine,ms,lang,chars,truncated,text,detail} / ocr_skip`；帧不存在或已
 上一帧）**不推送**。
 
 `preview.status` 另带 `max_frames`（int，1–60），供界面「保留帧数」控件回显；
-`ocr.trigger` 透出当前触发配置：`{"mode", "min_chars", "min_lines", "force_processes"}`（snake_case）。
+`ocr.trigger` 透出当前触发配置：`{"mode", "min_chars", "min_lines", "force_processes"}`（snake_case）；
+`upload` 透出可选上传的状态（六字段，见「可选上传」）。
+
+### 可选上传（`upload_enabled`，默认关闭）
+
+默认关闭时引擎不为预览数据产生任何上报请求。打开后每**成功存入一帧**就投递一条
+事件（内容去重命中不产生新帧，不投递），并复用现有上报队列（`POST /api/pc/sync`；
+认证、重试、端点选择全部沿用既有实现，不新增端口/HTTP 客户端）。
+
+事件形状（`payload` 只有文本与元数据）：
+
+```json
+{
+  "type": "pc_preview",
+  "t": "11:26:21",
+  "t_iso": "<帧 ts>",
+  "payload": {
+    "frame_id": "f42", "ts": "<帧 ts>", "process": "chrome.exe", "title": "窗口标题",
+    "url": "https://…", "trigger": "app_switch", "trigger_detail": "Code.exe → chrome.exe",
+    "text_source": "uia|ocr|hybrid|none", "text": "<融合文本，≤4000 字>", "text_chars": 1234,
+    "ocr_engine": "winsdk", "ocr_text": "<OCR 文本，≤4000 字>", "ocr_ms": 25,
+    "ocr_skip": "<未跑原因，可空>", "elements": 128, "change_ratio": 0.0312,
+    "aligned": true, "deduped_hits": 0, "width": 1920, "height": 1080, "truncated": false
+  }
+}
+```
+
+- **不上传图片**：事件里没有 `thumb`、没有整图 JPEG、没有任何 base64 图像。
+- 体积：`text` / `ocr_text` 各最多 4000 字；整条事件序列化（UTF-8）不超过 **16 KiB**，
+  中文正文按三字节计容易超限，超限时继续收缩正文并把 `truncated` 置 true
+  （`text_chars` 随之更新）。
+- 后端落盘：`daily/<date>/pc_preview.jsonl`（日期由事件 `t_iso` 推导），
+  不写进 `perception.jsonl`。
+- 状态：`preview.status.upload` 为 `{"enabled", "enqueued", "pending", "last_enqueue_at",
+  "last_upload_at", "last_error"}`。`enqueued` 是本次进程启动以来投递成功的帧数；
+  `pending` 是上报队列待发条数；`last_enqueue_at` 是最近一次投递时间；
+  `last_upload_at` 是最近一次**包含预览事件的批次发送成功**时间；`last_error` 是最
+  近一次投递或发送失败的中文原因（成功发送后清空）。关闭开关后统计保留、不清零。
+- 分层：预览包只调用组合根注入的投递回调，自己不引用上报链路、不发网络请求。
+  未配置上报服务器地址时投递返回失败，`last_error` 给出原因，采集与存帧不受影响。
 
 ### OCR 引擎
 
@@ -210,8 +254,8 @@ OCR 输入优先用「焦点窗口区域 + 原生分辨率」的图（拿不到�
 2. 进程名（basename、不区分大小写）在内置终端名单或 `ocr_force_processes` 里；
 3. 可访问性树文本为空；
 4. 读不到树（`snapshot is None`）；
-5. `ocr_min_chars > 0` 且树文本字符数低于门槛（默认 40；0 表示不按字符数判断）；
-6. `ocr_min_lines > 0` 且树文本非空行数低于门槛（默认 0 表示不启用）；
+5. `ocr_min_chars > 0` 且树文本字符数低于门槛（默认 0 表示不按字符数判断）；
+6. `ocr_min_lines > 0` 且树文本非空行数低于门槛（默认 7：非空行数少于 7 就跑 OCR）；
 7. 都不命中 → 跳过 OCR。
 
 行数 = 树文本规范化后按换行切分、过滤空行后的行数（UIA 文本每个节点一行，`\n` 连接）。
@@ -223,7 +267,7 @@ OCR 输入优先用「焦点窗口区域 + 原生分辨率」的图（拿不到�
 - 其它情况（OCR 源关闭、引擎关闭、同帧配对失败、跑了但没识别到字）为空串。
 
 `preview.config.set` 的 patch 接受 `ocr_trigger_mode` / `ocr_min_chars` / `ocr_min_lines` /
-`ocr_force_processes`（snake_case），非法值回退默认。
+`ocr_force_processes` / `upload_enabled`（snake_case），非法值回退默认。
 
 ### `preview_config.json`
 
@@ -240,8 +284,9 @@ OCR 输入优先用「焦点窗口区域 + 原生分辨率」的图（拿不到�
 | ocr_lang | `""` | 空串=引擎默认；如 `chi_sim+eng`、`zh-Hans` |
 | ocr_scale | `0` | OCR 前放大倍率，0=引擎默认，0–3 |
 | ocr_trigger_mode | `auto` | `auto` 按条件判断 / `always` 每帧都跑 OCR |
-| ocr_min_chars | `40` | 树文本字符数低于该值跑 OCR，0–4000；0 表示不按字符数判断 |
-| ocr_min_lines | `0` | 树文本非空行数低于该值跑 OCR，0–400；0 表示不启用 |
+| ocr_min_chars | `0` | 树文本字符数低于该值跑 OCR，0–4000；0 表示不按字符数判断 |
+| ocr_min_lines | `7` | 树文本非空行数低于该值跑 OCR，0–400；默认 7（0 表示不启用行数门槛） |
+| upload_enabled | `false` | 可选上传：打开后每存一帧把文本与元数据送进现有上报队列（不含截图/缩略图） |
 | ocr_force_processes | `[]` | 额外强制 OCR 的进程名（`chrome.exe` 这种 basename），最多 20 项，去空白、小写、去重 |
 | sources | screen/ocr/uia/apps/activity=true，clipboard=false | 各源开关 |
 | privacy.skip_processes | `[]` | 命中的进程整帧跳过（如密码管理器），最多 50 个 |
@@ -263,7 +308,10 @@ OCR 输入优先用「焦点窗口区域 + 原生分辨率」的图（拿不到�
 ## 隐私与安全
 
 - 引擎不监听任何端口；全部交互只经父进程的 stdin/stdout。
-- 预览数据零上传、只存内存；剪贴板默认关闭；屏幕帧、结构化文本与 OCR 文本随进程退出消失。
+- 预览数据默认只存内存、不上传；剪贴板默认关闭；屏幕帧、结构化文本与 OCR 文本随进程退出消失。
+- 可选上传（`upload_enabled`）默认关闭：打开后只上传文本与元数据（时间、触发、
+  应用/窗口/网址、结构化文本、OCR 文本、字数、来源），**不上传截图或缩略图**；
+  状态里 `upload.enqueued / pending / last_upload_at / last_error` 可核对。
 - UI Automation 只读，不点击、不注入；读取带超时与线程隔离，卡住只会丢这一帧。
 - `privacy.skip_processes` 命中时整帧跳过（不采像素、不采文本），状态里计数 `skipped_privacy`。
 - 密码不落盘（DPAPI 密文），Token 不写日志；`auth.token` 只返回内存快照。

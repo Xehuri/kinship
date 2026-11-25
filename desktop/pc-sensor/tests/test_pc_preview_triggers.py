@@ -253,6 +253,8 @@ def test_matching_focus_keeps_text(tmp_path):
     """前后焦点一致时正常取文本。"""
     uia = TogglingHwndUia([111, 111], text="很长的树文本" * 10)
     service = _service(tmp_path, uia=uia)
+    # 默认门槛是 0 字 / 7 行：单行树文本会跑 OCR，这里关掉行数门槛
+    service.update_config({"ocr_min_lines": 0})
     assert service.capture_once("app_switch") is True
     frame = service.frames(5)["frames"][0]
     assert frame["aligned"] is True
@@ -302,6 +304,8 @@ def test_rich_uia_text_skips_ocr(tmp_path):
     uia = FakeUia(text="界面文本" * 20)
     ocr = FakeOcrChain()
     service = _service(tmp_path, uia=uia, ocr_chain=ocr)
+    # 默认门槛是 0 字 / 7 行：单行树文本会跑 OCR，这里关掉行数门槛
+    service.update_config({"ocr_min_lines": 0})
     assert service.capture_once("manual") is True
     assert ocr.calls == 0
     assert service.frames(5)["frames"][0]["text_source"] == "uia"
