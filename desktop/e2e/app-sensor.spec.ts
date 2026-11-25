@@ -306,7 +306,7 @@ test('preview IPC returns camelCase engine data over stdio', async () => {
       data: {
         enabled: true,
         intervalSeconds: 20,
-        privacy: expect.stringContaining('不上传服务器'),
+        privacy: expect.stringContaining('默认只保存在本机内存'),
         counters: { frames: 2, skippedFrames: 1 },
       },
     })
@@ -491,7 +491,7 @@ test('settings render the data preview section with history, detail and UIA targ
       "document.getElementById('section-preview')?.textContent ?? ''",
     )
     expect(sectionText).toContain('数据预览')
-    expect(sectionText).toContain('不上传服务器')
+    expect(sectionText).toContain('默认只保存在本机内存')
 
     // 采集历史列表：假引擎种子 2 帧（等就绪后再数，避免历史首帧先到的竞态）
     await settings.waitForSelector('[data-test="preview-history-list"]', 20_000)
@@ -621,6 +621,18 @@ test('settings render the data preview section with history, detail and UIA targ
 
     // OCR 触发条件：四项即时保存（策略立即提交，数字 600ms 防抖，进程名单 700ms 防抖）
     await settings.waitForSelector('[data-test="preview-ocr-trigger-mode"]', 10_000)
+    // 默认值：最少字符数 0、最少行数 7
+    const triggerDefaults = await settings.evaluate(`(() => {
+      const read = (selector) => {
+        const element = document.querySelector(selector)
+        return element instanceof HTMLInputElement ? element.value : ''
+      }
+      return {
+        chars: read('[data-test="preview-ocr-min-chars"]'),
+        lines: read('[data-test="preview-ocr-min-lines"]'),
+      }
+    })()`)
+    expect(triggerDefaults).toEqual({ chars: '0', lines: '7' })
     await settings.select('[data-test="preview-ocr-trigger-mode"]', 'always')
     await settings.fill('[data-test="preview-ocr-min-chars"]', '0')
     await settings.fill('[data-test="preview-ocr-min-lines"]', '5')
@@ -644,6 +656,44 @@ test('settings render the data preview section with history, detail and UIA targ
         { timeout: 20_000 },
       )
       .toBe(true)
+
+    // 上传开关：默认关闭 → 打开后即时保存，并显示已上传/队列状态
+    await settings.waitForSelector('[data-test="preview-upload-enabled"]', 10_000)
+    const uploadStatusOff = await settings.evaluate(
+      `document.querySelector('[data-test="preview-upload-status"]')?.textContent ?? ''`,
+    )
+    expect(uploadStatusOff).toContain('未开启上传')
+    await settings.click('[data-test="preview-upload-enabled"]')
+    await expect
+      .poll(
+        async () =>
+          readPreviewPatches(sensor.requests as readonly SensorRpcRequest[]).some(
+            (patch) => patch['upload_enabled'] === true,
+          ),
+        { timeout: 15_000 },
+      )
+      .toBe(true)
+    await expect
+      .poll(
+        async () =>
+          settings.evaluate(
+            `document.querySelector('[data-test="preview-upload-status"]')?.textContent ?? ''`,
+          ),
+        { timeout: 25_000 },
+      )
+      .toContain('已上传')
+    const uploadStatusOn = await settings.evaluate(
+      `document.querySelector('[data-test="preview-upload-status"]')?.textContent ?? ''`,
+    )
+    expect(uploadStatusOn).toContain('队列')
+    await settings.evaluate(
+      `document.querySelector('[data-test="preview-upload-enabled"]')?.scrollIntoView({ block: 'center', behavior: 'instant' })`,
+    )
+    await sleep(300)
+    mkdirSync(ARTIFACTS_DIR, { recursive: true })
+    await settings.screenshot(
+      join(ARTIFACTS_DIR, `settings-preview-upload-${Date.now()}.png`),
+    )
 
     // 回到「记录详情」标签再做 UIA 读取（面板按标签渲染，切走会重置局部状态）
     await settings.click('[data-test="preview-tab-detail"]')
