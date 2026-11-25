@@ -441,7 +441,7 @@ export function normalizeSensorPatch(value: unknown): SensorConfigPatch {
 
 // 预览配置只接受契约字段：enabled、intervalSeconds、minIntervalSeconds、captureMode、
 // maxFrames、ocrEngine、ocrLang、ocrScale、ocrTriggerMode、ocrMinChars、ocrMinLines、
-// ocrForceProcesses、privacySkipProcesses、sources；其余键一律丢弃。
+// ocrForceProcesses、uploadEnabled、privacySkipProcesses、sources；其余键一律丢弃。
 const PREVIEW_SOURCE_KEYS: readonly PreviewSourceKey[] = [
   'screen',
   'ocr',
@@ -513,6 +513,9 @@ export function normalizePreviewPatch(value: unknown): PreviewConfigPatch {
 
   const patch: PreviewConfigPatch = {}
   if (typeof value.enabled === 'boolean') patch.enabled = value.enabled
+
+  // 可选上传开关（默认关闭）：只接受布尔值，其它类型一律丢弃。
+  if (typeof value.uploadEnabled === 'boolean') patch.uploadEnabled = value.uploadEnabled
 
   const interval = value.intervalSeconds
   if (typeof interval === 'number' && Number.isFinite(interval)) {

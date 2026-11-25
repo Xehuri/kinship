@@ -52,10 +52,18 @@ let previewSources = {
 }
 let previewMaxFrames = 20
 // OCR 触发条件（契约 §2）：preview.status.ocr.trigger 回显当前值，preview.config.set 合并。
+// 默认值 2026-11 起为 0 / 7（不按字符数判断 + 非空行数 < 7 就跑 OCR）。
 let previewOcrTriggerMode = 'auto'
-let previewOcrMinChars = 40
-let previewOcrMinLines = 0
+let previewOcrMinChars = 0
+let previewOcrMinLines = 7
 let previewOcrForceProcesses = []
+// 可选上传（契约 §2.4）：默认关闭；开启后每存一帧模拟一次投递（enqueued 递增）。
+let previewUploadEnabled = false
+let previewUploadEnqueued = 0
+let previewUploadPending = 0
+let previewUploadLastEnqueueAt = ''
+let previewUploadLastUploadAt = ''
+let previewUploadLastError = ''
 let buffer = ''
 
 function ensureStateDir() {
@@ -84,6 +92,7 @@ function writeState() {
           ocr_min_chars: previewOcrMinChars,
           ocr_min_lines: previewOcrMinLines,
           ocr_force_processes: [...previewOcrForceProcesses],
+          upload_enabled: previewUploadEnabled,
           sources: previewSources,
         },
       }),
@@ -164,7 +173,8 @@ function previewStatus() {
     min_interval_seconds: previewMinIntervalSeconds,
     max_frames: previewMaxFrames,
     platform: process.platform,
-    privacy: '所有预览数据仅保存在本机内存，不上传服务器',
+    privacy:
+      '所有预览数据默认只保存在本机内存；可在设置里开启上传，开启后只上传文本与元数据（时间、触发、应用/窗口/网址、结构化文本、OCR 文本、字数、来源），不上传截图或缩略图。',
     sources: {
       screen: { enabled: previewSources.screen, available: true, engine: 'mss', detail: '' },
       ocr: {
@@ -251,6 +261,15 @@ function previewStatus() {
       uia_texts: 2,
       deduped_frames: 1,
       skipped_privacy: 0,
+    },
+    // 可选上传（契约 §2.4）：关闭时统计保留，不清零。
+    upload: {
+      enabled: previewUploadEnabled,
+      enqueued: previewUploadEnqueued,
+      pending: previewUploadPending,
+      last_enqueue_at: previewUploadLastEnqueueAt,
+      last_upload_at: previewUploadLastUploadAt,
+      last_error: previewUploadLastError,
     },
     last_frame_at: '2026-11-18T12:30:00+08:00',
   }
@@ -374,6 +393,23 @@ function timestampNow() {
   return new Date().toISOString()
 }
 
+/**
+ * 可选上传模拟（契约 §2.4）：开启后每成功存一帧投递一次。
+ * pending 在 0-2 之间循环（每 3 帧凑满一批即视为发送成功并清空最近错误）；
+ * 关闭后不再投递，也不清空既有统计（用户仍能看到关闭前的数字）。
+ */
+function recordUploadEnqueue(frame) {
+  if (!previewUploadEnabled) return
+  previewUploadEnqueued += 1
+  previewUploadPending = previewUploadEnqueued % 3
+  const at = typeof frame?.ts === 'string' && frame.ts.length > 0 ? frame.ts : timestampNow()
+  previewUploadLastEnqueueAt = at
+  if (previewUploadPending === 0) {
+    previewUploadLastUploadAt = at
+    previewUploadLastError = ''
+  }
+}
+
 /** 存入一帧并向桌面端推送 preview.frame（去重命中不推送，这里不做去重）。 */
 function storeFrame(frame) {
   frames.unshift(frame)
@@ -381,6 +417,7 @@ function storeFrame(frame) {
   if (frames.length > capacity) frames.length = capacity
   appendedFrames += 1
   emit('preview.frame', frameSummary(frame))
+  recordUploadEnqueue(frame)
 }
 
 /** `preview.capture`：立即采集一帧（trigger 固定 manual）。 */
@@ -554,6 +591,9 @@ function handlePreviewConfigSet(id, params) {
     }
     if (typeof patch.ocr_min_lines === 'number' && Number.isFinite(patch.ocr_min_lines)) {
       previewOcrMinLines = Math.min(400, Math.max(0, Math.round(patch.ocr_min_lines)))
+    }
+    if (typeof patch.upload_enabled === 'boolean') {
+      previewUploadEnabled = patch.upload_enabled
     }
     if (Array.isArray(patch.ocr_force_processes)) {
       // 与引擎归一化一致：trim、去空、小写去重、最多 20 项。

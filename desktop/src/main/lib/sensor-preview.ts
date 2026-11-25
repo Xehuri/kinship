@@ -29,6 +29,7 @@ import type {
   PreviewUiaNode,
   PreviewUiaSnapshot,
   PreviewUiaStatus,
+  PreviewUploadStatus,
   PreviewWindowEntry,
   PreviewWindows,
 } from '../../shared/types'
@@ -45,8 +46,10 @@ const PREVIEW_SOURCE_KEYS: readonly PreviewSourceKey[] = [
   'activity',
 ]
 
-// OCR 触发条件（契约 §2）：引擎侧 snake_case，桌面侧 camelCase。
-const DEFAULT_OCR_MIN_CHARS = 40
+// OCR 触发条件（契约 §1/§2）：引擎侧 snake_case，桌面侧 camelCase。
+// 引擎默认值 2026-11 起是「不按字符数判断（0）+ 非空行数 < 7 就跑 OCR」，缺字段按同一默认兜底。
+const DEFAULT_OCR_MIN_CHARS = 0
+const DEFAULT_OCR_MIN_LINES = 7
 const MAX_OCR_FORCE_PROCESSES = 20
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -156,8 +159,24 @@ function mapOcrTrigger(value: unknown): PreviewOcrTriggerConfig | undefined {
   return {
     mode,
     minChars: readNumber(value['min_chars'], DEFAULT_OCR_MIN_CHARS),
-    minLines: readNumber(value['min_lines'], 0),
+    minLines: readNumber(value['min_lines'], DEFAULT_OCR_MIN_LINES),
     forceProcesses,
+  }
+}
+
+/**
+ * status.upload（可选上传）映射：缺字段给安全默认（false / 0 / 空串）。
+ * 旧引擎没有 upload 组时由调用方保持 undefined，渲染层据此隐藏上传分组。
+ */
+function mapUploadStatus(value: unknown): PreviewUploadStatus | undefined {
+  if (!isRecord(value)) return undefined
+  return {
+    enabled: readBoolean(value['enabled']),
+    enqueued: readNumber(value['enqueued']),
+    pending: readNumber(value['pending']),
+    lastEnqueueAt: readString(value['last_enqueue_at']),
+    lastUploadAt: readString(value['last_upload_at']),
+    lastError: readString(value['last_error']),
   }
 }
 
@@ -226,6 +245,9 @@ export function mapPreviewStatus(raw: unknown): PreviewStatus {
   if (uia !== undefined) status.uia = uia
   const ocr = mapOcrStatus(record['ocr'])
   if (ocr !== undefined) status.ocr = ocr
+  // 旧引擎没有 upload 组：不设置字段（渲染层据此隐藏上传分组）。
+  const upload = mapUploadStatus(record['upload'])
+  if (upload !== undefined) status.upload = upload
   const lastFrameAt = readOptionalString(record['last_frame_at'])
   if (lastFrameAt !== undefined) status.lastFrameAt = lastFrameAt
   return status
@@ -571,6 +593,9 @@ export function toPreviewConfigPatch(patch: PreviewConfigPatch): Record<string, 
       if (processes.length >= MAX_OCR_FORCE_PROCESSES) break
     }
     result['ocr_force_processes'] = processes
+  }
+  if (patch.uploadEnabled !== undefined) {
+    result['upload_enabled'] = patch.uploadEnabled
   }
   if (patch.privacySkipProcesses !== undefined) {
     // 契约 §1 的配置结构是 `privacy.skip_processes`，这里按同一层级下发。

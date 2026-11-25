@@ -466,6 +466,50 @@ describe('sensor-preview mapping', () => {
     expect(toPreviewConfigPatch({ maxFrames: undefined })).toEqual({})
   })
 
+  it('maps status.upload and only sets it when the engine provides the group', () => {
+    // 旧引擎没有 upload 组：不设置字段（渲染层据此隐藏上传分组）。
+    expect(mapPreviewStatus({}).upload).toBeUndefined()
+    expect(mapPreviewStatus({ upload: 'always' }).upload).toBeUndefined()
+    expect(mapPreviewStatus({ upload: null }).upload).toBeUndefined()
+
+    const status = mapPreviewStatus({
+      upload: {
+        enabled: true,
+        enqueued: 42,
+        pending: 2,
+        last_enqueue_at: '2026-11-25T11:26:21+08:00',
+        last_upload_at: '2026-11-25T11:26:00+08:00',
+        last_error: '',
+      },
+    })
+    expect(status.upload).toEqual({
+      enabled: true,
+      enqueued: 42,
+      pending: 2,
+      lastEnqueueAt: '2026-11-25T11:26:21+08:00',
+      lastUploadAt: '2026-11-25T11:26:00+08:00',
+      lastError: '',
+    })
+
+    // 字段缺失或类型不对：给安全默认（false / 0 / 空串），不得抛。
+    expect(
+      mapPreviewStatus({ upload: { enabled: 'yes', enqueued: 'many', pending: null } }).upload,
+    ).toEqual({
+      enabled: false,
+      enqueued: 0,
+      pending: 0,
+      lastEnqueueAt: '',
+      lastUploadAt: '',
+      lastError: '',
+    })
+  })
+
+  it('maps uploadEnabled to the engine upload_enabled patch key', () => {
+    expect(toPreviewConfigPatch({ uploadEnabled: true })).toEqual({ upload_enabled: true })
+    expect(toPreviewConfigPatch({ uploadEnabled: false })).toEqual({ upload_enabled: false })
+    expect(toPreviewConfigPatch({ uploadEnabled: undefined })).toEqual({})
+  })
+
   it('maps the OCR trigger config from preview.status', () => {
     const status = mapPreviewStatus({
       ocr: {
@@ -486,18 +530,18 @@ describe('sensor-preview mapping', () => {
       forceProcesses: ['chrome.exe', 'Code.exe'],
     })
 
-    // trigger 缺字段时走契约默认值（auto / 40 / 0 / 空列表）。
+    // trigger 缺字段时走契约默认值（auto / 0 / 7 / 空列表）。
     expect(mapPreviewStatus({ ocr: { trigger: {} } }).ocr?.trigger).toEqual({
       mode: 'auto',
-      minChars: 40,
-      minLines: 0,
+      minChars: 0,
+      minLines: 7,
       forceProcesses: [],
     })
     // 未知 mode 归回 auto；非数组的 force_processes 视为空。
     expect(
       mapPreviewStatus({ ocr: { trigger: { mode: 'sometimes', force_processes: 'x' } } }).ocr
         ?.trigger,
-    ).toEqual({ mode: 'auto', minChars: 40, minLines: 0, forceProcesses: [] })
+    ).toEqual({ mode: 'auto', minChars: 0, minLines: 7, forceProcesses: [] })
 
     // 旧引擎没有 trigger：不设字段（渲染层据此隐藏触发条件控件）。
     expect(mapPreviewStatus({ ocr: { engines: [] } }).ocr?.trigger).toBeUndefined()

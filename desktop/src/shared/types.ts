@@ -240,6 +240,24 @@ export interface PreviewOcrStatus {
   trigger?: PreviewOcrTriggerConfig
 }
 
+/**
+ * status.upload：可选上传（默认关闭）的统计；旧引擎缺失该组。
+ * 关闭上传时数字保留（引擎不清空统计），UI 仍可显示关闭前的累计值。
+ */
+export interface PreviewUploadStatus {
+  readonly enabled: boolean
+  /** 本次引擎进程启动以来投递成功的帧数。 */
+  readonly enqueued: number
+  /** 上报队列里待发条数（引擎 uploader 缓冲大小）。 */
+  readonly pending: number
+  /** 最近一次投递时间（ISO）；从未投递为空串。 */
+  readonly lastEnqueueAt: string
+  /** 最近一次包含预览事件的批次发送成功时间（ISO）；从未成功为空串。 */
+  readonly lastUploadAt: string
+  /** 最近一次投递/发送失败原因；成功发送后清空。 */
+  readonly lastError: string
+}
+
 /** status.uia.last：最近一次 UIA 探测结果。 */
 export interface PreviewUiaLast {
   app: string
@@ -318,6 +336,8 @@ export interface PreviewStatus {
   }
   uia?: PreviewUiaStatus
   ocr?: PreviewOcrStatus
+  /** 可选上传状态；旧引擎缺失为 undefined（渲染层据此隐藏上传分组）。 */
+  upload?: PreviewUploadStatus
   lastFrameAt?: string
 }
 
@@ -526,6 +546,8 @@ export interface PreviewConfigPatch {
   ocrMinLines?: number
   /** 额外强制 OCR 的进程名（basename，最多 20 个）。 */
   ocrForceProcesses?: readonly string[]
+  /** 是否把预览文本与元数据上传到服务端（默认关闭）；对应引擎 `upload_enabled`。 */
+  uploadEnabled?: boolean
   /** 命中即跳过整帧的进程名列表（隐私门）。 */
   privacySkipProcesses?: string[]
   sources?: Partial<Record<PreviewSourceKey, boolean>>

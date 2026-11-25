@@ -288,6 +288,20 @@ describe('preview IPC input normalizers', () => {
     expect(normalizePreviewPatch({ maxFrames: 'lots' })).toEqual({})
   })
 
+  it('whitelists uploadEnabled as a boolean-only preview patch key', () => {
+    expect(normalizePreviewPatch({ uploadEnabled: true })).toEqual({ uploadEnabled: true })
+    expect(normalizePreviewPatch({ uploadEnabled: false })).toEqual({ uploadEnabled: false })
+    // 只接受布尔值：字符串 / 数字 / null 一律丢弃。
+    expect(normalizePreviewPatch({ uploadEnabled: 'true' })).toEqual({})
+    expect(normalizePreviewPatch({ uploadEnabled: 1 })).toEqual({})
+    expect(normalizePreviewPatch({ uploadEnabled: null })).toEqual({})
+
+    // 与其它键组合时互不影响；OCR 数值仍是既定范围（0..4000 / 0..400）。
+    expect(
+      normalizePreviewPatch({ uploadEnabled: true, ocrMinChars: 0, ocrMinLines: 7, unknown: 1 }),
+    ).toEqual({ uploadEnabled: true, ocrMinChars: 0, ocrMinLines: 7 })
+  })
+
   it('whitelists the four OCR trigger keys and clamps the numbers', () => {
     expect(
       normalizePreviewPatch({
