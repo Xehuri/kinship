@@ -128,9 +128,11 @@ SPA 设置页的「系统设置」行仍使用 `axeuh://open-settings`，SPA 代
     - 未触发时引擎会在帧上写 `ocr_skip`（例如「文本已够用：53 字 / 9 行（门槛 0 字 / 5 行）」或 8 秒限流说明），「记录详情 → OCR 文本」直接显示「本帧未跑 OCR：<原因>」。
   - 实时：引擎每存一帧就推送 `{"event":"preview.frame","data":<摘要>}`，桌面端经 `axeuh:preview:event` 转给设置视图，新帧直接插到历史头部；「跟随最新」默认开启（手动点选历史后自动关闭），兜底每 3 秒拉一次摘要做对账。工具条右侧「实时/等待事件」徽标显示最近一次事件时间。
   - 立即采集：工具条「立即采集」走 RPC `preview.capture`（trigger 固定 `manual`），失败时显示引擎给的中文原因（未启用 / 屏幕源关闭 / 命中隐私名单 / 截屏失败）。
-  - 上传到服务器（`upload_enabled`，默认关闭）：在「采集设置 → 上传到服务器」开启后，引擎每存下一帧就把**文本与元数据**（时间、触发、应用/窗口/网址、结构化文本、OCR 文本、字数、来源、未跑 OCR 原因、尺寸/变化率等，共 21 个字段）以 `type=pc_preview` 投递到现有 PC 采集上报队列，后端落盘 `daily/<date>/pc_preview.jsonl`。**不上传截图、缩略图或任何 base64 图像**，单条序列化 ≤16 KiB（超限按正文收缩并置 `truncated`）。关闭时不投递、统计保留。状态回显在 `preview.status.upload`：`enabled / enqueued / pending / last_enqueue_at / last_upload_at / last_error`，界面显示「已上传 N 帧 · 队列 N 条 · 最近时间 · 最近错误」。
+  - 上传到服务器（`upload_enabled`，默认关闭）：在「采集设置 → 上传到服务器」开启后，引擎每存下一帧就把**文本与元数据**（时间、触发、应用/窗口/网址、结构化文本、OCR 文本、字数、来源、未跑 OCR 原因、尺寸/变化率等，共 21 个字段）以 `type=pc_preview` 投递到现有 PC 采集上报队列，后端落盘 `daily/<date>/pc_preview.jsonl`。文本部分单条序列化 ≤16 KiB（超限按正文收缩并置 `truncated`）。关闭时不投递、统计保留。
+  - 随帧上传截图（`upload_images_enabled`，默认关闭，需先开启上传）：开启后每帧附带一张 JPEG——`upload_image_quality=full` 为 1280 宽原图（约 80–150 KB），`thumb` 为 800 宽缩略图（约 40–70 KB）。后端解码后保存到 `daily/<date>/screenshots/<HHMMSS>_<frame_id>.jpg`（与 `audio/` 同级），`pc_preview.jsonl` 里只留 `image_file` / `image_bytes` / `image_quality` / `image_sha256`，**base64 绝不落盘**。图片 >1 MiB、上报队列积压 >100 条或单条事件 >2 MiB 时跳过截图并写 `image_skip` 原因。
+  - 上传状态回显在 `preview.status.upload`：`enabled / images_enabled / image_quality / enqueued / pending / last_enqueue_at / last_upload_at / last_error / images_enqueued / last_image_at`，界面显示「已上传 N 帧 · 队列 N 条 · 最近时间 · 截图 N 张 · 最近截图时间 · 最近错误」，并可在同一分组里切换截图开关与清晰度。
   - 读取 UIA 不再只读到自己：主按钮「读取 UIA（3 秒后）」先倒计时 3 秒再读前台窗口，留出切窗口时间；「选择窗口…」走 RPC `preview.windows` 列出可见顶层窗口（进程 + 标题，Kinship 自身标「本应用」），选中后按该 `hwnd` 定点读取。
-  - 数据来源与字段见 [`pc-sensor/README.md`](pc-sensor/README.md) 的「本地数据预览（零上传）」。所有预览数据只保存在引擎进程内存里，不进入上报队列、不落盘、不联网。
+  - 数据来源与字段见 [`pc-sensor/README.md`](pc-sensor/README.md) 的「本地数据预览」。预览数据默认只存引擎内存，只有显式开启上传后才会按上面的字段上行；截图文件只由后端写入 `screenshots/`。
 - 日志：桌面端日志在 `<userData>/logs/desktop.log`，采集端日志在 `<userData>/pc-sensor/pc-sensor.log`。入口有两处：数据预览工具条的「查看日志」按钮，以及「PC 采集端」健康条展开区。面板通过 `startLogStream` 实时追加（初始快照最近 300 行，桌面端 / PC 采集端两个标签），支持自动跟随、暂停跟随、手动刷新与打开日志文件夹；关闭面板或窗口会停止订阅。两边都不记录 Token 明文。
 
 从独立托盘版迁移：

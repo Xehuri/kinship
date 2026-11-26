@@ -10,6 +10,13 @@ Kinship / 知己文字品牌批（2026-10-24）：产品名、作者名与公开
 
 ### 新增
 
+- **预览截图上传与每日 `screenshots/` 目录（2026-11-26）**：用户要求「现有了 `daily/2026-11-26/audio` 目录，再增加一个截图上传保存的目录」——在文本上传之外增加截图，并落到与 `audio/` 同级的每日目录。
+  - 引擎：新增 `upload_images_enabled`（bool，默认关闭，且必须 `upload_enabled` 才生效）与 `upload_image_quality`（`full` 1280 宽约 80–150 KB / `thumb` 800 宽约 40–70 KB，默认 full）。开启后 `pc_preview` 载荷在原有 21 字段上追加 `image_mime` / `image_quality` / `image_bytes` / `image_base64`（full 复用采集时编码的 JPEG，thumb 与帧缩略图逐字节一致）。三条跳过规则：图片 >1 MiB、上报队列待发 >100 条、单条事件 >2 MiB 时跳过并写 `image_skip` 中文原因；跳过不影响文本上传。
+  - 后端：`services/preview_store.save_image()` 写入 `daily/<date>/screenshots/<HHMMSS>_<frame_id>.jpg`（文件名清洗、JPEG 魔数校验、≤2 MiB、`O_EXCL` 原子写、重名 `-1`/`-2`）；`POST /api/pc/sync` 解码保存后**从 JSONL 去掉 base64**，只留 `image_file` / `image_bytes` / `image_quality` / `image_sha256`（摘要由服务端按实际字节重算）；保存失败写 `image_error` 但事件照常落盘；响应恒含 `image_count`。
+  - 桌面：「采集设置 → 上传到服务器」新增「上传截图」开关与清晰度下拉，总开关关闭时禁用并提示「先开启上传到服务器」；状态行追加「截图 N 张 · 最近截图 时间」；`status.upload` 扩为十字段（新增 `images_enabled` / `image_quality` / `images_enqueued` / `last_image_at`），旧引擎缺字段时整组截图控件隐藏。
+  - 验证：pc-sensor `pytest` **485 passed / 8 skipped**（+18）；后端 `test_pc_preview_image.py` 等 **42 passed**、`pc/preview/perception` 子集 126 passed；桌面 `typecheck` exit 0、`vitest` **557 passed**、`xvfb-run playwright` **18 passed / 2 skipped**；真引擎 stdio 冒烟确认 `status.upload` 十字段、截图开关/清晰度 patch 落盘与回显。
+  - 提交：`1f7ca65`（后端截图落盘）、`37fd4ac`（引擎截图载荷）、`de8d8f0`（类型/校验/假引擎）、`2de26a0`（界面开关与状态）、`c20ba64`（e2e），文档随本提交。
+
 - **OCR 触发默认值调整 + 预览数据可选上传（2026-11-25）**：用户要求「默认最少字符数为 0，最小行数为 7」「增加一个上传开关。将这些数据上传至服务端。需要上传状态，时间，内容等」。
   - 默认值：`ocr_min_chars` 40 → **0**（不按字符数判断）、`ocr_min_lines` 0 → **7**（可访问性树文本非空行数 < 7 就跑 OCR）；引擎归一化、桌面映射兜底、表单默认值与文档同步。
   - 可选上传（`upload_enabled`，默认关闭）：开启后引擎每成功存下一帧，就把文本与元数据（21 个字段：帧 id、时间、触发、应用、窗口标题、URL、结构化文本、OCR 文本、字数、文本来源、未跑 OCR 原因、元素数、变化率、对齐、合并次数、尺寸、是否截断）以 `type=pc_preview` 投递到现有 PC 采集上报队列。**不上传截图、缩略图或任何 base64 图像**；单条序列化 ≤16 KiB（超限按正文收缩并把 `truncated` 置 true）；去重命中不投递；投递异常只记日志、不影响存帧。关闭时不投递、统计保留。

@@ -66,8 +66,9 @@ npm run dist:win
 - 报“缺少内置 PC 采集端运行时”先查杀毒隔离、便携版解压完整性与 `%TEMP%\KinshipDesktop`；配置已先落盘，修复运行时后重启即可。
 - 提交时只 `git add` 明确路径，禁止 `git add -A`。
 - 重置所有参数只允许从设置视图发起，必须二次确认（第二步输入 `重置`），且不得删除运行日志。
-- 数据预览（默认不上传）：`src/main/lib/sensor-preview.ts` 只做字段映射，预览数据只经 IPC 交给设置视图；不得写入磁盘（引擎侧只有 `preview_config.json`）、不得新增本机端口，渲染层必须用文本插值、禁止 `v-html`。**唯一例外**是用户显式开启的「上传到服务器」（`uploadEnabled` → 引擎 `upload_enabled`，默认关闭）：只把每帧的文本与元数据经现有 PC 采集上报通道发到后端 `daily/<date>/pc_preview.jsonl`；不上传截图/缩略图/base64，单条 ≤16 KiB。新增字段要同步 `PreviewUploadStatus`、映射器、假引擎与测试。
-- 隐私文案不得再承诺「永不上传」：统一口径是「默认只保存在本机内存，可在采集设置里开启上传（只传文本与元数据，不上传截图）」。相关文案分布在 `SettingsView.vue` 的分区说明、`SetupView.vue` 的提示、`PreviewSettingsPanel.vue` 的隐私块与引擎 `PRIVACY_NOTICE`，改一处要同步其余。
+- 数据预览（默认不上传）：`src/main/lib/sensor-preview.ts` 只做字段映射，预览数据只经 IPC 交给设置视图；不得写入磁盘（引擎侧只有 `preview_config.json`）、不得新增本机端口，渲染层必须用文本插值、禁止 `v-html`。**唯一例外**是用户显式开启的「上传到服务器」（`uploadEnabled` → 引擎 `upload_enabled`，默认关闭）：把每帧的文本与元数据经现有 PC 采集上报通道发到后端 `daily/<date>/pc_preview.jsonl`（文本部分 ≤16 KiB）。新增字段要同步 `PreviewUploadStatus`、映射器、假引擎与测试。
+- 截图上传是上传功能的**二级开关**（`uploadImagesEnabled` → `upload_images_enabled`，默认关闭，且必须 `uploadEnabled` 才生效）：开启后每帧附带一张 JPEG，`uploadImageQuality` 为 `full`（1280 宽）或 `thumb`（800 宽）。后端把图片保存到 `daily/<date>/screenshots/<HHMMSS>_<frame_id>.jpg`，JSONL 只留 `image_file` / `image_bytes` / `image_quality` / `image_sha256`，**base64 绝不落进 JSONL**；引擎侧跳过时写 `image_skip` 原因。旧引擎没有 `images_enqueued` 时整组截图控件隐藏。开关/质量必须在 `status.upload.images_enabled` / `image_quality` 回显，否则重开面板状态会丢。
+- 隐私文案不得再承诺「永不上传」或「不上传截图」：统一口径是「默认只保存在本机内存；上传需显式开启，截图还要再单独开启」。相关文案分布在 `SettingsView.vue` 的分区说明、`SetupView.vue` 的提示、`PreviewSettingsPanel.vue` 的隐私块与引擎 `PRIVACY_NOTICE`，改一处要同步其余。
 - 预览 IPC 一律走 `register()`（sender-guard），不得裸 `ipcMain.handle`；新增/修改通道要同步 `src/shared/ipc.ts`、`src/preload/preload.ts`、`src/shared/validation.ts`（patch 白名单）与 `tests/main/scaffold.test.ts`。
 - 预览数据源与字段以 `pc-sensor/README.md` 的「本地数据预览」为准：引擎侧 `snake_case`、桌面侧 `camelCase`，映射器必须容忍缺字段（旧引擎/旧配置不能崩）。新增数据源键（如 `uia`）要同时改 service 白名单、`PreviewSourceKey` 类型、映射器与界面开关。
 - UIA 手动测试走 `axeuh:preview:uia-test`（RPC `preview.uia.test`，入参 `{ hwnd?, maxElements? }`）：引擎单次读树硬超时 1.5 秒（超时只丢这一次、worker 标 stale 下次重建），桌面 IPC 预算给到 20 秒，不能按普通预览请求的短超时直接判失败；返回 `ok=false` 是「引擎可用但读不到树」，界面要显示中文原因而不是报 IPC 错误。`hwnd=0` 表示读当前前台窗口——界面必须先给用户切窗口的时间（3 秒倒计时）或用 `preview.windows` 让用户选目标窗口，否则点按钮时前台就是 Kinship 自己。
