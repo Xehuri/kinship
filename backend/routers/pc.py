@@ -5,13 +5,18 @@ PC 感知数据接收路由
 接收 Windows Agent 采集的 PC 感知数据（聚焦窗口、无人状态、屏幕锁屏等），
 写入 perception.jsonl，与手机感知数据统一存储。
 
-另接收「数据预览」可选上传的 `pc_preview` 事件（契约 §2.2 / §3）：纯文本与
-元数据（不含任何图片），落 daily/{date}/pc_preview.jsonl，绝不混入
-perception.jsonl。
+另接收「数据预览」可选上传的 `pc_preview` 事件（契约 §2.2 / §3）：文本与
+元数据落 daily/{date}/pc_preview.jsonl，绝不混入 perception.jsonl；随事件
+附带的截图（`image_base64`）解码后落 daily/{date}/screenshots/，JSONL 行内
+只留 `image_file` / `image_bytes` / `image_quality` / `image_sha256`。
+**JSONL 中绝不出现 base64**（契约 §3.2 / §7）。
 
 认证方式：使用后端 AuthMiddleware，Agent 需先登录获取 Bearer token。
 """
 
+import base64
+import binascii
+import hashlib
 import logging
 from typing import List, Optional, Any
 from datetime import datetime, timezone, timedelta
@@ -20,7 +25,7 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
 from services.perception_store import append_perception
-from services.preview_store import append_preview
+from services.preview_store import append_preview, save_image
 
 logger = logging.getLogger(__name__)
 CST = timezone(timedelta(hours=8))
@@ -30,6 +35,15 @@ router = APIRouter(prefix="/api/pc", tags=["PC感知"])
 # 预览数据事件类型（契约 §3.2：走 append_preview，其它类型仍走 append_perception）
 _PREVIEW_EVENT_TYPE = "pc_preview"
 
+# ---- pc_preview 截图字段与校验规则（契约 §1 / §3.2）----
+# image_base64 只在本路由内存里过一遍，落 JSONL 前必删。
+_IMAGE_MIME_JPEG = "image/jpeg"
+_IMAGE_QUALITIES = ("full", "thumb")
+_IMAGE_QUALITY_DEFAULT = "full"
+_IMAGE_MAX_BYTES = 2 * 1024 * 1024      # 契约 §3.2：≤ 2 MiB
+_JPEG_MAGIC = b"\xff\xd8\xff"
+_FRAME_ID_MAX_LEN = 32                  # 契约 §1：frame_id 超长截 32 字符
+
 
 # ============ Pydantic 模型 ============
 
@@ -38,8 +52,9 @@ class PcEventPayload(BaseModel):
     """单条 PC 感知事件的数据体
 
     前半为旧事件字段（pc_window / pc_idle / pc_screen，保持兼容）；
-    后半为契约 §2.2 的 `pc_preview` 预览字段（纯文本与元数据，不含任何图片/
-    base64）。全部 Optional，旧事件不传这些键照旧可用。
+    后半为契约 §2.2 的 `pc_preview` 预览字段（文本与元数据），末尾为契约
+    §3.2 的可选截图字段（`image_base64` 只在内存里解码一次，绝不落 JSONL）。
+    全部 Optional，旧事件不传这些键照旧可用。
     """
     process: Optional[str] = None
     title: Optional[str] = None
@@ -66,6 +81,15 @@ class PcEventPayload(BaseModel):
     width: Optional[int] = None
     height: Optional[int] = None
     truncated: Optional[bool] = None
+    # ---- pc_preview 可选截图（契约 §3.2；仅 upload 且截图开关开启时才有）----
+    image_base64: Optional[str] = None
+    image_mime: Optional[str] = None
+    image_quality: Optional[str] = None
+    image_bytes: Optional[int] = None
+    image_sha256: Optional[str] = None
+    image_file: Optional[str] = None
+    image_error: Optional[str] = None
+    image_skip: Optional[str] = None
 
 
 class PcEvent(BaseModel):
@@ -91,21 +115,30 @@ _PAYLOAD_FIELDS: dict[str, list[str]] = {
     "pc_idle": ["state", "idle_seconds"],
     "pc_screen": ["state"],
     # 契约 §3.1：预览 payload 原样保留文本与元数据；白名单同契约 §2.2 列出的
-    # 字段（缩略图/整图 JPEG/base64 等一律不在白名单内，即使误传也会被丢弃）。
+    # 字段。截图字段（契约 §2.2 / §3.2）只有 image_base64 例外——它在落盘前被
+    # 摘掉，其余元数据字段与引擎的 image_skip 原因原样保留。
     "pc_preview": [
         "frame_id", "ts", "process", "title", "url", "trigger",
         "trigger_detail", "text_source", "text", "text_chars",
         "ocr_engine", "ocr_text", "ocr_ms", "ocr_skip", "elements",
         "change_ratio", "aligned", "deduped_hits", "width", "height",
         "truncated",
+        "image_base64", "image_mime", "image_quality", "image_bytes",
+        "image_sha256", "image_file", "image_error", "image_skip",
     ],
 }
+
+
+def _raw_payload(event: PcEvent) -> dict[str, Any]:
+    """模型全字段快照（未过白名单），供白名单外的旁路判断使用。"""
+    payload = event.payload
+    return payload.model_dump() if hasattr(payload, 'model_dump') else payload.dict()
 
 
 def _make_payload(event: PcEvent) -> dict[str, Any]:
     """根据事件类型提取有效 payload 字段"""
     fields = _PAYLOAD_FIELDS.get(event.type, [])
-    raw = event.payload.model_dump() if hasattr(event.payload, 'model_dump') else event.payload.dict()
+    raw = _raw_payload(event)
     return {k: raw[k] for k in fields if k in raw and raw[k] is not None}
 
 
@@ -134,6 +167,102 @@ def _event_date(t_iso: Optional[str]) -> Optional[str]:
         return None
 
 
+# ============ 预览截图处理（契约 §1 / §3.2）============
+
+
+def _image_time_token(t_iso: Optional[str], payload_ts: Optional[str]) -> str:
+    """截图文件名的时间前缀 `<HHMMSS>`（契约 §1）。
+
+    优先用事件 `t_iso`（与分桶日期同源），缺失或不可解析时退到 payload.ts，
+    再退到服务器当前时间——文件名只是去重线索，不参与分桶。
+    """
+    for raw in (t_iso, payload_ts):
+        if not raw:
+            continue
+        try:
+            return datetime.fromisoformat(raw).strftime("%H%M%S")
+        except (TypeError, ValueError):
+            continue
+    return datetime.now(CST).strftime("%H%M%S")
+
+
+def _frame_id_token(frame_id: Optional[str]) -> str:
+    """`frame_id` → 文件名片段：只留 `[A-Za-z0-9_-]`，超长截 32 字符（契约 §1）。"""
+    cleaned = "".join(
+        ch for ch in (frame_id or "")
+        if ch.isascii() and (ch.isalnum() or ch in ("_", "-"))
+    )[:_FRAME_ID_MAX_LEN]
+    return cleaned or "noframe"
+
+
+def _decode_image(raw_b64: str, mime: Optional[str]) -> tuple[Optional[bytes], str]:
+    """校验并解码截图；返回 (data, error)，二者有且仅有一个非空。"""
+    normalized_mime = (mime or "").strip().lower()
+    if normalized_mime != _IMAGE_MIME_JPEG:
+        return None, (f"截图类型不支持（image_mime={normalized_mime or '空'}），"
+                      "仅接受 image/jpeg")
+    compact = "".join(str(raw_b64).split())
+    if not compact:
+        return None, "截图为空"
+    try:
+        data = base64.b64decode(compact, validate=True)
+    except (binascii.Error, ValueError):
+        return None, "截图 base64 解码失败"
+    if not data:
+        return None, "截图为空"
+    if len(data) > _IMAGE_MAX_BYTES:
+        return None, f"截图超过 2 MiB（实际 {len(data)} 字节）"
+    if not data.startswith(_JPEG_MAGIC):
+        return None, "截图不是 JPEG 格式（魔数校验失败）"
+    return data, ""
+
+
+def _persist_preview_image(payload: dict[str, Any], t_iso: Optional[str],
+                           date_str: Optional[str]) -> bool:
+    """处理单条预览 payload 的截图：落盘成功后替换为路径与摘要。
+
+    无论成功、失败还是根本没有图片，`image_base64` 都会先从 payload 移除
+    （契约 §3.2 / §7：JSONL 行内绝不出现 base64）。客户端自报的
+    `image_sha256` 一律丢弃，摘要由写入字节服务端重算。
+
+    Returns:
+        是否成功写盘（失败时 payload 多了 `image_error`，事件仍照常写 JSONL）。
+    """
+    raw_b64 = payload.pop("image_base64", None)
+    payload.pop("image_sha256", None)  # 不信任客户端摘要，成功路径重算
+    if not raw_b64:
+        return False
+
+    data, error = _decode_image(raw_b64, payload.get("image_mime"))
+    if error:
+        payload.pop("image_file", None)
+        payload["image_error"] = error
+        # 只记原因，不打印任何图片内容
+        logger.warning("PC 预览截图未落盘: %s", error)
+        return False
+
+    filename = (f"{_image_time_token(t_iso, payload.get('ts'))}"
+                f"_{_frame_id_token(payload.get('frame_id'))}.jpg")
+    rel_path = save_image(date_str, filename, data)
+    if rel_path is None:
+        payload.pop("image_file", None)
+        payload["image_error"] = "截图写入磁盘失败"
+        logger.warning("PC 预览截图写入磁盘失败: filename=%s bytes=%d",
+                       filename, len(data))
+        return False
+
+    quality = str(payload.get("image_quality") or "").strip().lower()
+    payload.pop("image_mime", None)      # 成功行只留契约 §1 的四个字段
+    payload.pop("image_error", None)
+    payload["image_file"] = rel_path
+    payload["image_bytes"] = len(data)
+    payload["image_quality"] = (quality if quality in _IMAGE_QUALITIES
+                                else _IMAGE_QUALITY_DEFAULT)
+    payload["image_sha256"] = hashlib.sha256(data).hexdigest()
+    logger.debug("PC 预览截图已落盘: file=%s bytes=%d", rel_path, len(data))
+    return True
+
+
 # ============ API 端点 ============
 
 
@@ -142,17 +271,23 @@ async def sync_pc_data(data: PcSyncRequest, request: Request):
     """接收 PC 感知数据（含可选的预览上传）并落盘
 
     认证由 AuthMiddleware 处理（需 Bearer token）。
-      - `event.type == "pc_preview"`：纯文本与元数据的预览事件，写
+      - `event.type == "pc_preview"`：预览事件，写
         daily/{date}/pc_preview.jsonl（契约 §3.1，绝不混入 perception.jsonl）；
+        带 `image_base64` 时先解码校验再写 daily/{date}/screenshots/，行内换成
+        `image_file`/`image_bytes`/`image_quality`/`image_sha256`，失败改留
+        `image_error`（契约 §3.2，事件照常写入；行内绝不出现 base64）；
       - 其它类型：维持旧行为，写 daily/{date}/perception.jsonl。
 
-    响应：`count` 为总成功条数，`preview_count` 为其中预览条数。
+    响应：`count` 为总成功条数，`preview_count` 为其中预览条数，
+    `image_count` 为写入成功的截图数（恒出现，无图批次为 0）。
     """
     if not data.events:
-        return {"success": True, "count": 0, "total": 0, "preview_count": 0}
+        return {"success": True, "count": 0, "total": 0,
+                "preview_count": 0, "image_count": 0}
 
     success_count = 0
     preview_count = 0
+    image_count = 0
     for event in data.events:
         try:
             # date_str 必须由原始 event.t_iso 推导，绝不能用 entry["t_iso"]
@@ -161,10 +296,15 @@ async def sync_pc_data(data: PcSyncRequest, request: Request):
             if event.type == _PREVIEW_EVENT_TYPE:
                 # 契约 §3.1 条目形状：type/t_iso/_source/_agent_id/_agent_name/
                 # payload（预览条目不含 t 字段，payload 原样保留文本与元数据）。
+                # 截图（契约 §3.2）先落盘再写行：成功后 payload 换成路径与摘要，
+                # 失败留 image_error，image_base64 无论如何都不进 JSONL。
+                payload = _make_payload(event)
+                if _persist_preview_image(payload, event.t_iso, date_str):
+                    image_count += 1
                 entry = {
                     "type": event.type,
                     "t_iso": event.t_iso or _now_iso(),
-                    "payload": _make_payload(event),
+                    "payload": payload,
                     "_source": "pc_sensor",
                     "_agent_id": data.agent_id,
                     "_agent_name": data.agent_name,
@@ -187,10 +327,12 @@ async def sync_pc_data(data: PcSyncRequest, request: Request):
         except Exception as e:
             logger.warning("写入 PC 感知事件失败: %s", e)
 
-    # 预览条数与总条数分开记录；不打印任何 payload 正文（预览文本可能含用户内容）。
-    logger.info("PC 数据已接收: agent=%s(%s), 总数=%d, 成功=%d, 其中预览=%d",
+    # 预览条数、截图数与总条数分开记录；不打印任何 payload 正文（预览文本可能
+    # 含用户内容）。
+    logger.info("PC 数据已接收: agent=%s(%s), 总数=%d, 成功=%d, 其中预览=%d, 截图=%d",
                 data.agent_id, data.agent_name or "", len(data.events),
-                success_count, preview_count)
+                success_count, preview_count, image_count)
 
     return {"success": True, "count": success_count,
-            "total": len(data.events), "preview_count": preview_count}
+            "total": len(data.events), "preview_count": preview_count,
+            "image_count": image_count}
