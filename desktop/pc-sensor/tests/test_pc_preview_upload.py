@@ -68,14 +68,18 @@ PAYLOAD_FIELDS = [
     "truncated",
 ]
 
-# 契约 §2.4 的 upload 状态字段（顺序固定）
+# 契约 §2.3 的 upload 状态字段（顺序固定；配置回显在前，截图统计两字段在末尾追加）
 UPLOAD_STATUS_FIELDS = [
     "enabled",
+    "images_enabled",
+    "image_quality",
     "enqueued",
     "pending",
     "last_enqueue_at",
     "last_upload_at",
     "last_error",
+    "images_enqueued",
+    "last_image_at",
 ]
 
 
@@ -376,8 +380,8 @@ class _FakeUploadStatsManager:
         return self.accept
 
 
-def test_status_upload_block_has_six_fields(tmp_path, monkeypatch):
-    """status.upload 六个字段齐全，数据来自预览统计 + 上报队列统计。"""
+def test_status_upload_block_has_contract_fields(tmp_path, monkeypatch):
+    """status.upload 八个字段齐全（含截图两项），数据来自预览统计 + 上报队列统计。"""
     manager = _FakeUploadStatsManager(
         pending=2, last_upload_at="2026-11-25T11:30:00+08:00"
     )
@@ -414,14 +418,18 @@ def test_status_upload_prefers_send_error(tmp_path, monkeypatch):
     assert upload["last_error"] == "预览数据上报失败，等待重试"
 
 
-def test_status_upload_without_provider_keeps_enabled_flag(tmp_path):
-    """没有组合根注入时只回 enabled（桌面端按缺字段给安全默认）。"""
+def test_status_upload_without_provider_keeps_config_fields(tmp_path):
+    """没有组合根注入时只有开关与配置回显（桌面端按缺字段给安全默认）。"""
     service = _service(tmp_path)
     service.update_config({"upload_enabled": True})
 
     upload = service.status()["upload"]
 
-    assert upload == {"enabled": True}
+    assert upload == {
+        "enabled": True,
+        "images_enabled": False,
+        "image_quality": "full",
+    }
 
 
 def test_upload_stats_survive_disable(tmp_path):

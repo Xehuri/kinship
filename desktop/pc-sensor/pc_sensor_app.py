@@ -398,12 +398,16 @@ def preview_upload_sink(event: dict[str, Any]) -> bool:
 
 
 def preview_upload_status(service: Any) -> dict[str, Any]:
-    """拼装 ``preview.status.upload``（契约 §2.4 的六个字段）。
+    """拼装 ``preview.status.upload`` 的统计字段（契约 §2.3，共七个）。
+
+    ``enabled`` / ``images_enabled`` / ``image_quality`` 是配置回显，由预览服务
+    ``_upload_status`` 自己补齐，本函数只负责统计字段：
 
     - ``enqueued`` / ``last_enqueue_at``：预览服务自己的投递统计；
     - ``pending`` / ``last_upload_at``：采集管理器的上报队列统计；
     - ``last_error``：优先取上报队列的失败原因，其次取预览投递失败原因；
-    - ``enabled``：预览配置里的开关（由调用方回填，见 ``_preview_upload_status``）。
+    - ``images_enqueued`` / ``last_image_at``：其中附带截图且投递成功的帧数与
+      最近一次带图投递时间（关闭截图开关后保留）。
     """
     stats: dict[str, Any] = {}
     if service is not None:
@@ -431,6 +435,8 @@ def preview_upload_status(service: Any) -> dict[str, Any]:
         "last_enqueue_at": str(stats.get("last_delivered_at") or ""),
         "last_upload_at": str(queue_stats.get("last_upload_at") or ""),
         "last_error": last_error,
+        "images_enqueued": int(stats.get("images_delivered") or 0),
+        "last_image_at": str(stats.get("last_image_delivered_at") or ""),
     }
 
 

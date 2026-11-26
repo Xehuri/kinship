@@ -22,10 +22,14 @@
 
 预览数据默认只保存在本机内存，不上传、不落盘（只有 ``preview_config.json``
 可落盘）。可选的「上传到服务器」开关（``upload_enabled``，默认关闭）打开后，
-每存入一帧就把**文本与元数据**（绝不包含缩略图或整图）交给注入的投递回调；
-本包不直接依赖上报链路，也没有任何网络客户端。
+每存入一帧就把**文本与元数据**交给注入的投递回调；只有再单独打开
+``upload_images_enabled``（默认关闭）才会在事件里附带一帧 JPEG 截图
+（``image_mime`` / ``image_quality`` / ``image_bytes`` / ``image_base64``，
+命中体积 / 队列积压规则时改为 ``image_skip``）。本包不直接依赖上报链路，
+也没有任何网络客户端。
 """
 
+import base64
 import copy
 import hashlib
 import json
@@ -67,7 +71,7 @@ logger = logging.getLogger("pc_sensor.preview.service")
 PRIVACY_NOTICE = (
     "所有预览数据默认只保存在本机内存；可在设置里开启上传，开启后只上传"
     "文本与元数据（时间、触发、应用/窗口/网址、结构化文本、OCR 文本、字数、来源），"
-    "不上传截图或缩略图。"
+    "默认不上传截图或缩略图；如需随帧上传截图，必须再单独开启「上传截图」（默认关闭）。"
 )
 
 # 最终文本上限（UIA 树文本 + OCR 文本再截断）
@@ -76,6 +80,18 @@ TEXT_MAX_CHARS = 4000
 UPLOAD_TEXT_MAX_CHARS = TEXT_MAX_CHARS
 # 可选上传：单条事件序列化（UTF-8）后的字节上限（契约 §2.2：16 KiB）
 UPLOAD_EVENT_MAX_BYTES = 16 * 1024
+# 可选上传截图（契约 §2.1）：质量档位 full（1280 宽 JPEG）/ thumb（800 宽缩略图）
+UPLOAD_IMAGE_QUALITIES = ("full", "thumb")
+# 附带截图的原始 JPEG 字节上限（契约 §2.2：1 MiB）
+UPLOAD_IMAGE_MAX_BYTES = 1024 * 1024
+# 上报队列待发条数门槛（契约 §2.2：超过 100 条本帧不附截图）
+UPLOAD_IMAGE_PENDING_LIMIT = 100
+# 含 base64 的整条事件序列化上限（契约 §2.2：2 MiB）
+UPLOAD_IMAGE_EVENT_MAX_BYTES = 2 * 1024 * 1024
+# 三条跳过截图规则的中文原因（契约 §2.2，文案固定，界面与后端直接展示）
+IMAGE_SKIP_TOO_LARGE = "截图超过 1 MiB，本次跳过"
+IMAGE_SKIP_QUEUE_BACKLOG = "上报队列积压，本次跳过截图"
+IMAGE_SKIP_EVENT_TOO_LARGE = "事件体积超过 2 MiB，本次跳过截图"
 # UI Automation 文本少于该字符数视为"薄文本"，需要 OCR 兜底
 # （旧常量，保留作 ocr_min_chars 的默认值：0 = 不按字符数判断）
 MIN_UIA_CHARS = 0
@@ -141,6 +157,10 @@ DEFAULT_PREVIEW_CONFIG: dict[str, Any] = {
     "ocr_force_processes": [],
     # 可选上传：默认关闭；打开后只把文本与元数据交给注入的投递回调
     "upload_enabled": False,
+    # 可选上传截图：默认关闭；必须 upload_enabled 为真时才生效
+    "upload_images_enabled": False,
+    # 截图质量：full（1280 宽 JPEG）/ thumb（帧上 800 宽缩略图）
+    "upload_image_quality": "full",
     "sources": {
         "screen": True,
         "ocr": True,
@@ -357,21 +377,118 @@ def _event_hms(ts: str, fallback: datetime) -> str:
         return fallback.strftime("%H:%M:%S")
 
 
+def _image_quality(value: Any) -> str:
+    """归一化截图质量：``full`` / ``thumb``；非法值回退默认 ``full``（契约 §2.1）。"""
+    quality = str(value or "").strip().lower()
+    return (
+        quality
+        if quality in UPLOAD_IMAGE_QUALITIES
+        else DEFAULT_PREVIEW_CONFIG["upload_image_quality"]
+    )
+
+
+def _thumb_jpeg_bytes(frame: dict[str, Any]) -> bytes:
+    """从帧上的缩略图 data URL 取出 JPEG 原始字节（格式不符或解码失败返回空）。"""
+    data_url = str(frame.get("thumb") or "")
+    prefix = "data:image/jpeg;base64,"
+    if not data_url.startswith(prefix):
+        return b""
+    try:
+        return base64.b64decode(data_url[len(prefix):], validate=False)
+    except Exception:  # noqa: BLE001 - 缩略图损坏视为本帧没有截图
+        return b""
+
+
+def _image_jpeg_bytes(
+    frame: dict[str, Any],
+    full_jpeg: Any,
+    quality: Any,
+) -> bytes:
+    """取本帧要附带的 JPEG 原始字节（契约 §2.2）。
+
+    ``full`` 用采集时编码的整图 JPEG（``FULL_MAX_WIDTH`` / ``FULL_QUALITY``）；
+    ``thumb`` 用帧上缩略图 data URL 解码出的 JPEG（与缩略图逐字节一致）。
+    缺少对应数据时返回空字节串，调用方按「本帧没有截图」处理。
+    """
+    if _image_quality(quality) == "thumb":
+        return _thumb_jpeg_bytes(frame)
+    if isinstance(full_jpeg, (bytes, bytearray, memoryview)):
+        return bytes(full_jpeg)
+    return b""
+
+
+def _strip_upload_image(payload: dict[str, Any]) -> None:
+    """移除 payload 上的截图字段（事件体积超过 2 MiB 时回退用）。"""
+    for key in ("image_mime", "image_quality", "image_bytes", "image_base64"):
+        payload.pop(key, None)
+
+
+def _attach_upload_image(
+    event: dict[str, Any],
+    frame: dict[str, Any],
+    *,
+    full_jpeg: Any,
+    quality: Any,
+    pending: Any,
+) -> dict[str, Any]:
+    """按契约 §2.2 给上传事件附加截图字段；命中跳过规则时只写 ``image_skip``。
+
+    跳过规则按契约顺序求值，命中即停：
+
+    1. 原始 JPEG 字节 > 1 MiB → ``截图超过 1 MiB，本次跳过``；
+    2. 上报队列待发条数 > 100 → ``上报队列积压，本次跳过截图``；
+    3. 含 base64 的整条事件序列化 > 2 MiB → ``事件体积超过 2 MiB，本次跳过截图``。
+
+    本帧没有可用 JPEG（``full`` 却没给整图、缩略图缺失）时不附图片也不写
+    ``image_skip``，保持上一轮的纯文本载荷。
+    """
+    payload = event.get("payload")
+    if not isinstance(payload, dict):
+        return event
+    image_bytes = _image_jpeg_bytes(frame, full_jpeg, quality)
+    if not image_bytes:
+        return event
+    if len(image_bytes) > UPLOAD_IMAGE_MAX_BYTES:
+        payload["image_skip"] = IMAGE_SKIP_TOO_LARGE
+        return event
+    if _clamp_int(pending, 0, 2**31 - 1, 0) > UPLOAD_IMAGE_PENDING_LIMIT:
+        payload["image_skip"] = IMAGE_SKIP_QUEUE_BACKLOG
+        return event
+    payload["image_mime"] = "image/jpeg"
+    payload["image_quality"] = _image_quality(quality)
+    payload["image_bytes"] = len(image_bytes)
+    payload["image_base64"] = base64.b64encode(image_bytes).decode("ascii")
+    if _event_size(event) > UPLOAD_IMAGE_EVENT_MAX_BYTES:
+        _strip_upload_image(payload)
+        payload["image_skip"] = IMAGE_SKIP_EVENT_TOO_LARGE
+    return event
+
+
 def build_upload_event(
     frame: dict[str, Any],
     *,
     at: datetime | None = None,
+    full_jpeg: Any = None,
+    images_enabled: bool = False,
+    image_quality: Any = "full",
+    pending: Any = 0,
 ) -> dict[str, Any]:
-    """把一帧预览记录压成上传事件（契约 §2.2：纯文本 + 元数据，无图像）。
+    """把一帧预览记录压成上传事件（契约 §2.2：文本 + 元数据，可选一帧截图）。
 
     Args:
         frame: ``_capture_screen`` 存入的完整帧记录（含缩略图与文本）。
         at: 事件时刻兜底（帧 ts 不可解析时用于 ``t``）。
+        full_jpeg: 采集时编码的整图 JPEG 字节（``full`` 质量用）。
+        images_enabled: 是否附带截图；``False`` 时保持上一轮的纯文本载荷。
+        image_quality: ``full``（整图 JPEG）/ ``thumb``（帧上缩略图）。
+        pending: 上报队列待发条数（组合根提供的统计；缺省 0）。
 
     Returns:
         ``{"type": "pc_preview", "t": "HH:MM:SS", "t_iso": "<帧 ts>", "payload": {...}}``。
-        payload **不含** ``thumb`` / JPEG / 任何 base64 图像；``text`` 与
-        ``ocr_text`` 各不超过 4000 字，整条事件序列化后不超过 16 KiB。
+        未附图时 payload 只有文本与元数据（不含 ``thumb`` / JPEG / base64 图像）；
+        ``text`` 与 ``ocr_text`` 各不超过 4000 字，文本部分序列化后不超过 16 KiB。
+        附图时 payload 追加 ``image_mime`` / ``image_quality`` / ``image_bytes`` /
+        ``image_base64``，命中跳过规则时改为只写 ``image_skip``（中文原因）。
     """
     record = frame if isinstance(frame, dict) else {}
     uia = record.get("uia")
@@ -408,7 +525,16 @@ def build_upload_event(
         "t_iso": payload["ts"] or _iso(moment),
         "payload": payload,
     }
-    return _fit_upload_event(event)
+    event = _fit_upload_event(event)
+    if not images_enabled:
+        return event
+    return _attach_upload_image(
+        event,
+        record,
+        full_jpeg=full_jpeg,
+        quality=image_quality,
+        pending=pending,
+    )
 
 
 def _normalize_skip_processes(raw: Any) -> list[str]:
@@ -489,6 +615,9 @@ def _normalize_config(raw: Any) -> dict[str, Any]:
         config["enabled"] = bool(raw.get("enabled"))
     if "upload_enabled" in raw:
         config["upload_enabled"] = bool(raw.get("upload_enabled"))
+    if "upload_images_enabled" in raw:
+        config["upload_images_enabled"] = bool(raw.get("upload_images_enabled"))
+    config["upload_image_quality"] = _image_quality(raw.get("upload_image_quality"))
     mode = str(raw.get("capture_mode") or "").strip().lower()
     config["capture_mode"] = mode if mode in CAPTURE_MODES else DEFAULT_PREVIEW_CONFIG["capture_mode"]
     config["interval_seconds"] = _clamp_int(
@@ -613,6 +742,9 @@ class PreviewService:
         # 可选上传统计（本次进程启动以来累计；关闭开关时保留，供界面回显）
         self._upload_delivered = 0
         self._upload_last_delivered_at = ""
+        # 其中「附带截图且投递成功」的帧数（契约 §2.3）
+        self._upload_images_delivered = 0
+        self._upload_last_image_delivered_at = ""
         self._upload_error = ""
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -713,6 +845,8 @@ class PreviewService:
                 "ocr_min_lines",
                 "ocr_force_processes",
                 "upload_enabled",
+                "upload_images_enabled",
+                "upload_image_quality",
             ):
                 if key in payload:
                     merged[key] = payload[key]
@@ -1126,8 +1260,9 @@ class PreviewService:
         self._last_capture_error = ""
         # 只在新帧真的存入后推送事件；去重命中已在上面提前返回
         self._notify_frame(frame_summary(frame))
-        # 可选上传也只在成功存帧后投递（去重命中不产生新帧，不投递）
-        self._publish_frame(frame)
+        # 可选上传也只在成功存帧后投递（去重命中不产生新帧，不投递）；
+        # full 质量直接复用采集时编码的整图 JPEG，thumb 质量用帧上的缩略图
+        self._publish_frame(frame, jpeg=full_jpeg)
         return frame_id
 
     # ---- 帧事件 ----
@@ -1181,7 +1316,10 @@ class PreviewService:
         """可选上传的投递统计（字段名中性，契约字段由组合根拼装）。
 
         Returns:
-            ``{"enabled", "delivered", "last_delivered_at", "last_error"}``；
+            ``{"enabled", "delivered", "last_delivered_at", "images_delivered",
+            "last_image_delivered_at", "last_error"}``；``images_delivered`` 是其中
+            **附带截图且投递成功**的帧数（契约 §2.3 的截图计数，字段名由组合根
+            拼装为界面字段），``last_image_delivered_at`` 是最近一次带图投递时间。
             关闭开关后不清零，仍返回累计值。
         """
         with self._lock:
@@ -1189,21 +1327,61 @@ class PreviewService:
                 "enabled": bool(self._config.get("upload_enabled")),
                 "delivered": int(self._upload_delivered),
                 "last_delivered_at": str(self._upload_last_delivered_at or ""),
+                "images_delivered": int(self._upload_images_delivered),
+                "last_image_delivered_at": str(
+                    self._upload_last_image_delivered_at or ""
+                ),
                 "last_error": str(self._upload_error or ""),
             }
 
-    def _publish_frame(self, frame: dict[str, Any]) -> None:
-        """把新帧的文本与元数据投递给上传回调（关闭时什么都不做）。
+    def _upload_pending(self) -> int:
+        """上报队列待发条数（组合根注入的状态回调提供；没有回调按 0 处理）。
 
-        只在成功存入新帧后调用（去重命中不产生新帧）。投递失败只记原因与
-        日志，绝不写盘、绝不发起任何网络请求、也不影响存帧与帧事件。
+        预览包不认识上报队列：``pending`` 只从 ``status.upload`` 的拼装回调里取，
+        回调缺失、抛异常或返回非法值时一律按 0 处理（不因统计失败丢帧）。
+        """
+        with self._lock:
+            provider = self._upload_status_provider
+        if not callable(provider):
+            return 0
+        try:
+            produced = provider()
+        except Exception as e:  # noqa: BLE001 - 统计失败按 0 处理，不影响投递
+            logger.warning("读取上报队列待发条数失败: %s", e)
+            return 0
+        if not isinstance(produced, dict):
+            return 0
+        return _clamp_int(produced.get("pending"), 0, 2**31 - 1, 0)
+
+    def _publish_frame(self, frame: dict[str, Any], jpeg: Any = None) -> None:
+        """把新帧投递给上传回调（关闭时什么都不做）。
+
+        只在成功存入新帧后调用（去重命中不产生新帧）。``jpeg`` 是采集时编码的
+        整图 JPEG，供 ``upload_image_quality=full`` 直接复用（不再二次编码）；
+        ``thumb`` 改用帧上的缩略图 data URL。是否附图由
+        ``upload_enabled && upload_images_enabled`` 决定，跳过规则见
+        :func:`_attach_upload_image`。投递失败只记原因与日志，绝不写盘、
+        绝不发起任何网络请求、也不影响存帧与帧事件。
         """
         with self._lock:
             enabled = bool(self._config.get("upload_enabled"))
+            images_enabled = enabled and bool(
+                self._config.get("upload_images_enabled")
+            )
+            quality = _image_quality(self._config.get("upload_image_quality"))
             sink = self._upload_sink
         if not enabled or not callable(sink):
             return
-        event = build_upload_event(frame, at=_now())
+        event = build_upload_event(
+            frame,
+            at=_now(),
+            full_jpeg=jpeg,
+            images_enabled=images_enabled,
+            image_quality=quality,
+            pending=self._upload_pending() if images_enabled else 0,
+        )
+        payload = event.get("payload")
+        has_image = isinstance(payload, dict) and bool(payload.get("image_base64"))
         try:
             accepted = sink(event)
         except Exception as e:  # noqa: BLE001 - 投递异常绝不影响采集
@@ -1216,6 +1394,9 @@ class PreviewService:
         with self._lock:
             self._upload_delivered += 1
             self._upload_last_delivered_at = _iso(_now())
+            if has_image:
+                self._upload_images_delivered += 1
+                self._upload_last_image_delivered_at = self._upload_last_delivered_at
             self._upload_error = ""
 
     def _finish_capture(self, image: Any, text_hash: str) -> None:
@@ -1642,15 +1823,18 @@ class PreviewService:
         }
 
     def _upload_status(self) -> dict[str, Any]:
-        """可选上传的状态块（契约 §2.4）；字段名由组合根拼装。
+        """可选上传的状态块（契约 §2.3）；字段名由组合根拼装。
 
         预览包内不出现上报链路的名字：本方法只取配置里的开关与投递统计，
-        把完整字段的拼装交给组合根注入的回调；没有注入回调时只回
-        ``enabled``，桌面端按缺字段给安全默认。
+        把统计字段的拼装交给组合根注入的回调，另外自己回显两条**配置**字段
+        （``images_enabled`` / ``image_quality``，供界面回填开关与质量下拉）；
+        没有注入回调时只有这三条配置/开关字段，桌面端按缺字段给安全默认。
         """
         stats = self.upload_stats()
         with self._lock:
             provider = self._upload_status_provider
+            images_enabled = bool(self._config.get("upload_images_enabled"))
+            image_quality = _image_quality(self._config.get("upload_image_quality"))
         block: dict[str, Any] = {}
         if callable(provider):
             try:
@@ -1660,7 +1844,12 @@ class PreviewService:
                 produced = None
             if isinstance(produced, dict):
                 block = dict(produced)
-        return {"enabled": bool(stats["enabled"]), **block}
+        return {
+            "enabled": bool(stats["enabled"]),
+            "images_enabled": images_enabled,
+            "image_quality": image_quality,
+            **block,
+        }
 
     def frames(self, limit: int = 12) -> dict[str, Any]:
         """最近若干帧（含缩略图、文本与元素表，不含全图）。"""

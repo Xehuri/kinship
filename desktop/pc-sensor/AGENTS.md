@@ -22,7 +22,7 @@ Windows 上由桌面端内置的采集引擎：采集前台窗口 / 无人 / 锁
 ## 硬规则
 
 - **本机零 HTTP**：引擎不得 import fastapi/uvicorn，不得 bind/listen 任何端口，不得提供网页或静态资源；一切对外交互只走 stdio 协议。
-- **预览包不直接依赖上报链路**：`pc_sensor/preview/` 不得 import 或引用 `uploader` / `transport` / `manager`，不得把截图、OCR 文本、剪贴板内容写入磁盘（只有 `preview_config.json` 配置可落盘），不得发起任何对外网络请求。可选的「上传到服务器」（`upload_enabled`，默认关闭）只能经组合根注入的投递回调（`set_upload_sink` / `upload_sink`）把文本与元数据交出去，且绝不含缩略图/整图/base64。`tests/test_pc_preview_zero_upload.py` 守这条线。
+- **预览包不直接依赖上报链路**：`pc_sensor/preview/` 不得 import 或引用 `uploader` / `transport` / `manager`，不得把截图、OCR 文本、剪贴板内容写入磁盘（只有 `preview_config.json` 配置可落盘），不得发起任何对外网络请求。可选的「上传到服务器」（`upload_enabled`，默认关闭）只能经组合根注入的投递回调（`set_upload_sink` / `upload_sink`）把文本与元数据交出去，默认形态绝不含缩略图/整图/base64；只有再打开 `upload_images_enabled`（默认关闭）才允许在事件里附带一帧 JPEG（`image_mime` / `image_quality` / `image_bytes` / `image_base64`，或跳过时的 `image_skip`），待发条数只从注入的状态回调取。`tests/test_pc_preview_zero_upload.py` 守这条线。
 - **协议字段冻结**：stdout 只允许契约里的响应/事件形状；日志只写文件与 stderr；单条 JSON 行不得超过 16 MiB；内部异常转 `error.code="internal"`，不得让进程退出。
 - **UIA 必须走 `UiaReader`**：不得在采集线程或其他模块里直接 `import uiautomation` 调控件。`uia.py` 的三条红线不得删：`sys.stdout` 改道（uiautomation 会往 stdout 打字，脏行会破坏 JSON-RPC）、`Logger.SetLogFile("")`（否则在 CWD 留 `@AutomationLog.txt`）、`comtypes.client.gen_dir = None`（禁止磁盘代码缓存）。读取必须在独立工作线程里带超时，超时只丢这一帧，不能让调度线程卡死。
 - **预览采集模型**：`app_switch` / `window_focus` / `clipboard` / `idle` / `manual` 是硬检查点（不受 `min_interval_seconds` 限制、不参与内容去重），`typing_pause` / `visual_change` 是软触发（受限、可去重）。改这两组集合要同步 `service.py`、README 与桌面端展示文案。

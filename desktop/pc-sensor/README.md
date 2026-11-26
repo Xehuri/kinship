@@ -3,7 +3,7 @@
 运行在 Windows 上的 PC 状态采集引擎：采集前台窗口、无人/锁屏状态上报后端；
 另有一组**默认只在本机内存**的数据预览源（屏幕帧 + UI Automation 结构化文本 + OCR、
 剪贴板、输入活跃度、应用时长），在桌面端设置页里展示；预览数据可**选择**上传
-（默认关闭，开启后只上传文本与元数据，不含截图）。
+（默认关闭，开启后只上传文本与元数据；可再单独开启「上传截图」随帧上传 JPEG）。
 
 > 2026-11-18 起本组件不再是独立应用：它由 **Windows 桌面端**（`desktop/`）以子进程方式内置，
 > 两者通过 **stdin/stdout 行分隔 JSON-RPC** 通讯，**不监听任何本机端口，也没有 `pc_config` 网页**。
@@ -17,7 +17,8 @@
 - 数据上报（`POST /api/pc/sync`）与 SPA 认证代理（`auth.token`）
 - 本地数据预览（默认不上传）：事件驱动采集、屏幕帧 + 变化检测、**UI Automation
   结构化文本**、可切换 OCR 引擎、剪贴板、输入活跃度、前台应用时间线；可选上传
-  （`upload_enabled`，默认关闭）把每帧的文本与元数据送进现有上报队列
+  （`upload_enabled`，默认关闭）把每帧的文本与元数据送进现有上报队列，可再单独开启
+  上传截图（`upload_images_enabled`，默认关闭）随帧附带一帧 JPEG
 - stdio JSON-RPC：配置读写、启停、登录测试、日志尾部、配对、预览数据（含采集历史 /
   单帧详情 / 立即采集 / 顶层窗口枚举）
 
@@ -109,7 +110,8 @@ python pc_sensor_app.py --stdio --data-dir /tmp/pc-sensor-data
 
 预览数据**不写磁盘、默认不联网**：只保存在引擎进程内存，桌面端设置页「数据预览」
 分区展示；用户可以关闭总开关或单个数据源。可选的「上传到服务器」开关默认关闭，
-打开后只把每帧的**文本与元数据**送进现有 PC 上报队列（不含任何截图，见「可选上传」）。
+打开后只把每帧的**文本与元数据**送进现有 PC 上报队列；再单独打开「上传截图」
+（`upload_images_enabled`，默认关闭）才会随帧附带一帧 JPEG，见「可选上传」。
 
 ### 采集模型（借鉴 screenpipe 的取舍）
 
@@ -192,7 +194,7 @@ ocr{engine,ms,lang,chars,truncated,text,detail} / ocr_skip`；帧不存在或已
 
 `preview.status` 另带 `max_frames`（int，1–60），供界面「保留帧数」控件回显；
 `ocr.trigger` 透出当前触发配置：`{"mode", "min_chars", "min_lines", "force_processes"}`（snake_case）；
-`upload` 透出可选上传的状态（六字段，见「可选上传」）。
+`upload` 透出可选上传的配置与状态（十字段，见「可选上传」）。
 
 ### 可选上传（`upload_enabled`，默认关闭）
 
@@ -200,7 +202,7 @@ ocr{engine,ms,lang,chars,truncated,text,detail} / ocr_skip`；帧不存在或已
 事件（内容去重命中不产生新帧，不投递），并复用现有上报队列（`POST /api/pc/sync`；
 认证、重试、端点选择全部沿用既有实现，不新增端口/HTTP 客户端）。
 
-事件形状（`payload` 只有文本与元数据）：
+事件形状（`payload` 只有文本与元数据；开启截图时再追加四个 `image_*` 字段）：
 
 ```json
 {
@@ -218,19 +220,68 @@ ocr{engine,ms,lang,chars,truncated,text,detail} / ocr_skip`；帧不存在或已
 }
 ```
 
-- **不上传图片**：事件里没有 `thumb`、没有整图 JPEG、没有任何 base64 图像。
-- 体积：`text` / `ocr_text` 各最多 4000 字；整条事件序列化（UTF-8）不超过 **16 KiB**，
+- **默认不附图**：截图开关关闭时事件里没有 `thumb`、没有整图 JPEG、没有任何 base64。
+- 体积：`text` / `ocr_text` 各最多 4000 字；文本部分序列化（UTF-8）不超过 **16 KiB**，
   中文正文按三字节计容易超限，超限时继续收缩正文并把 `truncated` 置 true
   （`text_chars` 随之更新）。
 - 后端落盘：`daily/<date>/pc_preview.jsonl`（日期由事件 `t_iso` 推导），
   不写进 `perception.jsonl`。
-- 状态：`preview.status.upload` 为 `{"enabled", "enqueued", "pending", "last_enqueue_at",
-  "last_upload_at", "last_error"}`。`enqueued` 是本次进程启动以来投递成功的帧数；
-  `pending` 是上报队列待发条数；`last_enqueue_at` 是最近一次投递时间；
-  `last_upload_at` 是最近一次**包含预览事件的批次发送成功**时间；`last_error` 是最
-  近一次投递或发送失败的中文原因（成功发送后清空）。关闭开关后统计保留、不清零。
 - 分层：预览包只调用组合根注入的投递回调，自己不引用上报链路、不发网络请求。
   未配置上报服务器地址时投递返回失败，`last_error` 给出原因，采集与存帧不受影响。
+
+`preview.status.upload` 共十个字段（前三个是配置回显，其余是统计）：
+
+| 字段 | 类型 | 来源 |
+| --- | --- | --- |
+| `enabled` | bool | 配置 `upload_enabled` |
+| `images_enabled` | bool | 配置 `upload_images_enabled`（关闭后仍按配置回显，不是统计） |
+| `image_quality` | `"full"` \| `"thumb"` | 配置 `upload_image_quality`（已归一化） |
+| `enqueued` | int | 本次进程启动以来投递成功的帧数 |
+| `pending` | int | 上报队列待发条数（组合根从队列取） |
+| `last_enqueue_at` | str | 最近一次投递事件的时间（ISO，初始空串） |
+| `last_upload_at` | str | 最近一次**包含预览事件的批次发送成功**时间 |
+| `last_error` | str | 最近一次投递或发送失败的中文原因（成功发送后清空） |
+| `images_enqueued` | int | 其中**附带截图且投递成功**的帧数（`image_skip` 跳过的不算） |
+| `last_image_at` | str | 最近一次带图投递时间（ISO，初始空串） |
+
+关闭开关后统计保留、不清零（`enqueued` / `images_enqueued` / 两个时间字段都不回退）。
+
+#### 随帧上传截图（`upload_images_enabled`，默认关闭）
+
+**只有 `upload_enabled=true` 且 `upload_images_enabled=true` 时才附图**；两者任一关闭
+都保持上面的纯文本载荷。图片只走上报队列（与文本同一条 `pc_preview` 事件），
+不会写盘、不会打印到日志、也不会出现在 stdout 事件里。
+
+| 键 | 类型 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `upload_images_enabled` | bool | `false` | 是否随 `pc_preview` 一起上传截图；必须在 `upload_enabled=true` 时才生效 |
+| `upload_image_quality` | str | `"full"` | `full`：采集时编码的整图 JPEG（1280 宽、质量 65，约 80–150 KB）；`thumb`：帧上已有的缩略图（800 宽、质量 55，约 40–70 KB） |
+
+附图时 `payload` 在 21 个文本字段之后**追加**（顺序固定）：
+
+```json
+"image_mime": "image/jpeg",
+"image_quality": "full",
+"image_bytes": 118432,
+"image_base64": "<JPEG base64>"
+```
+
+- `image_bytes` 是 JPEG **原始字节数**（不是 base64 长度）；`image_base64` 是标准
+  base64（无换行）。
+- `thumb` 的 base64 与帧上 `thumb` data URL 逗号后的部分**逐字节一致**（同一份 JPEG）；
+  `full` 直接复用采集时编码的整图，不二次编码。
+
+跳过规则（任一命中 → **不附图片**，改为写 `payload.image_skip="<中文原因>"`，
+其它字段与事件照常投递，按以下顺序求值）：
+
+| 条件 | `image_skip` |
+| --- | --- |
+| 原始 JPEG 字节 > 1 MiB | `截图超过 1 MiB，本次跳过` |
+| 上报队列待发条数 > 100（由组合根注入的状态回调提供；没有回调按 0） | `上报队列积压，本次跳过截图` |
+| 含 base64 的整条事件序列化 > 2 MiB | `事件体积超过 2 MiB，本次跳过截图` |
+
+本帧没有可用 JPEG（`full` 但调用方没给整图、缩略图缺失）时不附图片、也不写
+`image_skip`，保持纯文本载荷。
 
 ### OCR 引擎
 
@@ -267,7 +318,8 @@ OCR 输入优先用「焦点窗口区域 + 原生分辨率」的图（拿不到�
 - 其它情况（OCR 源关闭、引擎关闭、同帧配对失败、跑了但没识别到字）为空串。
 
 `preview.config.set` 的 patch 接受 `ocr_trigger_mode` / `ocr_min_chars` / `ocr_min_lines` /
-`ocr_force_processes` / `upload_enabled`（snake_case），非法值回退默认。
+`ocr_force_processes` / `upload_enabled` / `upload_images_enabled` / `upload_image_quality`
+（snake_case），非法值回退默认。
 
 ### `preview_config.json`
 
@@ -286,7 +338,9 @@ OCR 输入优先用「焦点窗口区域 + 原生分辨率」的图（拿不到�
 | ocr_trigger_mode | `auto` | `auto` 按条件判断 / `always` 每帧都跑 OCR |
 | ocr_min_chars | `0` | 树文本字符数低于该值跑 OCR，0–4000；0 表示不按字符数判断 |
 | ocr_min_lines | `7` | 树文本非空行数低于该值跑 OCR，0–400；默认 7（0 表示不启用行数门槛） |
-| upload_enabled | `false` | 可选上传：打开后每存一帧把文本与元数据送进现有上报队列（不含截图/缩略图） |
+| upload_enabled | `false` | 可选上传：打开后每存一帧把文本与元数据送进现有上报队列（默认不含截图） |
+| upload_images_enabled | `false` | 可选上传截图：随帧附带一帧 JPEG，**必须在 `upload_enabled=true` 时才生效**（见「可选上传」） |
+| upload_image_quality | `full` | 截图质量：`full`（采集时编码的 1280 宽整图）/ `thumb`（帧上 800 宽缩略图）；非法值回退 `full` |
 | ocr_force_processes | `[]` | 额外强制 OCR 的进程名（`chrome.exe` 这种 basename），最多 20 项，去空白、小写、去重 |
 | sources | screen/ocr/uia/apps/activity=true，clipboard=false | 各源开关 |
 | privacy.skip_processes | `[]` | 命中的进程整帧跳过（如密码管理器），最多 50 个 |
@@ -310,8 +364,11 @@ OCR 输入优先用「焦点窗口区域 + 原生分辨率」的图（拿不到�
 - 引擎不监听任何端口；全部交互只经父进程的 stdin/stdout。
 - 预览数据默认只存内存、不上传；剪贴板默认关闭；屏幕帧、结构化文本与 OCR 文本随进程退出消失。
 - 可选上传（`upload_enabled`）默认关闭：打开后只上传文本与元数据（时间、触发、
-  应用/窗口/网址、结构化文本、OCR 文本、字数、来源），**不上传截图或缩略图**；
-  状态里 `upload.enqueued / pending / last_upload_at / last_error` 可核对。
+  应用/窗口/网址、结构化文本、OCR 文本、字数、来源），默认**不上传截图或缩略图**；
+  如需随帧上传截图，必须再单独开启「上传截图」（`upload_images_enabled`，默认关闭），
+  开启后每帧附带一张 JPEG（1 MiB 上限 / 队列积压 / 事件 2 MiB 三条规则会跳过附图）；
+  状态里 `upload.enqueued / images_enqueued / pending / last_upload_at / last_image_at /
+  last_error` 可核对。
 - UI Automation 只读，不点击、不注入；读取带超时与线程隔离，卡住只会丢这一帧。
 - `privacy.skip_processes` 命中时整帧跳过（不采像素、不采文本），状态里计数 `skipped_privacy`。
 - 密码不落盘（DPAPI 密文），Token 不写日志；`auth.token` 只返回内存快照。
