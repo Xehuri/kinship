@@ -107,9 +107,13 @@ const ocrNote = computed(() => {
   return engine.length > 0 ? `实际生效引擎：${engine}` : 'OCR 可用，等待首次识别。'
 })
 
-/** 截图保存目录说明（契约 §5；文本插值渲染，避免模板里出现裸尖括号）。 */
+/**
+ * 截图保存目录与随帧范围说明（契约 §5；文本插值渲染，避免模板里出现裸尖括号）。
+ * 只有事件模式下的空闲兜底帧不附截图（且只在画面明显变化时才落帧）；
+ * 固定间隔模式的定时帧照常附图。
+ */
 const uploadImagesHint =
-  '保存到服务端 daily/<日期>/screenshots/（与 audio、pc_preview.jsonl 同级）'
+  '保存到服务端 daily/<日期>/screenshots/（与 audio、pc_preview.jsonl 同级）；截图跟随窗口切换、焦点变化、画面变化等事件帧；事件模式下空闲兜底帧不附截图'
 
 /** 上传范围说明：旧引擎没有截图能力时仍按「不上传截图」表述。 */
 const uploadNote = computed(() => {
@@ -251,7 +255,9 @@ function onUploadImageQualityChange(event: Event): void {
           <span>秒</span>
         </div>
         <p v-if="intervalError" class="field__error">{{ intervalError }}</p>
-        <p v-else class="field__hint">范围 5-600 秒；事件模式下是无触发时的兜底间隔。</p>
+        <p v-else class="field__hint">
+          范围 5-600 秒；事件模式下是无触发时的兜底间隔，并且只在画面有明显变化时才落帧。
+        </p>
       </div>
 
       <div class="field">

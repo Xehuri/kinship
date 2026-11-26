@@ -665,6 +665,11 @@ describe('数据预览设置面板', () => {
 
     expect(wrapper.find('[data-test="preview-max-frames"]').exists()).toBe(true)
 
+    // 兜底间隔 hint 说明：事件模式下空闲兜底只在画面明显变化时才落帧。
+    expect(panelOf(wrapper, 'settings').text()).toContain(
+      '范围 5-600 秒；事件模式下是无触发时的兜底间隔，并且只在画面有明显变化时才落帧。',
+    )
+
     await wrapper.find('[data-test="preview-interval"]').setValue('30')
     await wrapper.find('[data-test="preview-min-interval"]').setValue('5')
     await wrapper.find('[data-test="preview-max-frames"]').setValue('30')
@@ -1047,6 +1052,10 @@ describe('数据预览上传到服务器设置', () => {
     expect(panelText).toContain('上传截图')
     expect(panelText).toContain(
       '保存到服务端 daily/<日期>/screenshots/（与 audio、pc_preview.jsonl 同级）',
+    )
+    // 截图跟事件帧走；只有事件模式下的空闲兜底帧不附截图（固定间隔照常附图）。
+    expect(panelText).toContain(
+      '截图跟随窗口切换、焦点变化、画面变化等事件帧；事件模式下空闲兜底帧不附截图',
     )
 
     const quality = wrapper.find('[data-test="preview-upload-image-quality"]')
