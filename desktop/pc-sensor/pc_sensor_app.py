@@ -446,13 +446,18 @@ def _preview_upload_status() -> dict[str, Any]:
 
 
 def get_preview_service() -> Any:
-    """获取本地数据预览服务单例（首次调用时创建，不自动启动调度循环）。"""
+    """获取本地数据预览服务单例（首次调用时创建，不自动启动调度循环）。
+
+    实例标识只从 ``config.json`` 读取（``load_instance_id()``，不触发登录/网络），
+    作为帧 uid 的前缀透传给预览服务：``<instance8>-<epoch_ms>-<seq>-<rand4>``。
+    """
     global _preview_service
     if _preview_service is None:
         if PreviewService is None:
             raise RuntimeError("本地数据预览模块不可用")
         service = PreviewService(
             os.path.join(DATA_DIR, "preview_config.json"),
+            instance_id=load_instance_id(),
             upload_sink=preview_upload_sink,
         )
         service.set_upload_status_provider(_preview_upload_status)

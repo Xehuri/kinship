@@ -2,12 +2,18 @@
 """预览数据内存存储：环形缓冲 + 今日应用时长聚合（只存内存、不落盘）。
 
 所有读写都在 store 锁内完成；进程退出即释放，不写任何文件。
+
+帧记录带两个标识：短号 ``id``（``f1``、会话内序号，桌面界面继续用它）与全局唯一
+``uid``（``<instance8>-<epoch_ms>-<seq>-<rand4>``，跨重启、跨设备、同秒重启都不撞号，
+上传载荷用它）。
 """
 
 import logging
 import threading
+import time
+import uuid
 from collections import OrderedDict, deque
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 
 logger = logging.getLogger("pc_sensor.preview.store")
@@ -19,6 +25,20 @@ ACTIVITY_RETAIN_MINUTES = 60
 # 帧 / 剪贴板默认容量
 DEFAULT_MAX_FRAMES = 20
 DEFAULT_MAX_CLIPBOARD = 30
+# 帧 uid 的实例前缀：最多 8 位小写字母 / 数字，无法提取时回退 local
+INSTANCE_SLUG_MAX_CHARS = 8
+INSTANCE_SLUG_FALLBACK = "local"
+
+
+def normalize_instance_slug(value: Any) -> str:
+    """把实例标识压成 uid 前缀：只保留 ASCII 小写字母与数字，最多 8 位。
+
+    连字符、大写、空白与其它字符一律丢弃（``A1B2-C3D4`` -> ``a1b2c3d4``）；
+    没有任何有效字符（空串 / 只有分隔符）时返回空串，由调用方回退 ``local``。
+    """
+    raw = str(value or "").strip().lower()
+    cleaned = "".join(ch for ch in raw if ch.isascii() and ch.isalnum())
+    return cleaned[:INSTANCE_SLUG_MAX_CHARS]
 
 
 class RingBuffer:
@@ -74,7 +94,14 @@ class PreviewStore:
         max_clipboard: int = DEFAULT_MAX_CLIPBOARD,
         max_app_events: int = APP_EVENT_LIMIT,
         max_activity_minutes: int = ACTIVITY_RETAIN_MINUTES,
+        instance_slug: str = "",
     ) -> None:
+        """创建存储。
+
+        Args:
+            instance_slug: 帧 uid 的实例前缀（桌面端 ``instance_id`` 的前 8 位
+                slug）；空串或没有有效字符时前缀回退 ``local``。
+        """
         self._lock = threading.RLock()
         self._frames = RingBuffer(max_frames)
         self._clipboard = RingBuffer(max_clipboard)
@@ -83,6 +110,9 @@ class PreviewStore:
         self._max_activity_minutes = max(1, int(max_activity_minutes))
         self._idle_seconds = 0.0
         self._frame_seq = 0
+        self._instance_slug = normalize_instance_slug(instance_slug) or (
+            INSTANCE_SLUG_FALLBACK
+        )
         self._clipboard_seq = 0
         self._skipped_frames = 0
         self._ocr_texts = 0
@@ -113,11 +143,18 @@ class PreviewStore:
     # ---- 屏幕帧 ----
 
     def add_frame(self, frame: dict[str, Any], jpeg: bytes | None = None) -> str:
-        """追加一帧（自动生成 id），返回帧 id。"""
+        """追加一帧（自动生成短号 ``id`` 与全局唯一 ``uid``），返回帧短号。
+
+        ``id`` 仍是进程内序号（``f1``、``f2``…），供桌面历史 / 详情使用；
+        ``uid`` 形如 ``<instance8>-<epoch_ms>-<seq>-<rand4>``（实例前缀 + 帧 ts 的
+        毫秒时间戳 + 进程内序号 + 4 位随机小写十六进制），写进帧记录；后两段保证
+        跨进程重启、同一秒重启也不撞号。
+        """
         with self._lock:
             self._frame_seq += 1
             record = dict(frame)
             record["id"] = f"f{self._frame_seq}"
+            record["uid"] = self._frame_uid(record)
             if jpeg is not None:
                 record["_jpeg"] = jpeg
             self._frames.append(record)
@@ -134,6 +171,38 @@ class PreviewStore:
             if record.get("aligned") is False:
                 self._aligned_misses += 1
             return str(record["id"])
+
+    def _frame_uid(self, frame: dict[str, Any]) -> str:
+        """按 ``<instance8>-<epoch_ms>-<seq>-<rand4>`` 生成帧的全局唯一 uid。
+
+        ``epoch_ms`` 取帧的 ``ts``（ISO 字符串）毫秒时间戳；缺失或解析失败时用
+        当前时间，保证 uid 始终可生成、不抛异常。``rand4`` 是 ``uuid4`` 前 4 位
+        小写十六进制，覆盖「同一实例 + 同一秒 + 同序号」的极端情况（例如进程在同一
+        秒内重启）。调用方需持有 store 锁。
+        """
+        rand4 = uuid.uuid4().hex[:4]
+        return (
+            f"{self._instance_slug}-{self._frame_epoch_ms(frame)}-"
+            f"{self._frame_seq}-{rand4}"
+        )
+
+    @staticmethod
+    def _frame_epoch_ms(frame: dict[str, Any]) -> int:
+        """帧采集时刻的毫秒时间戳；``ts`` 缺失或无法解析时返回当前时间。"""
+        ts = str(frame.get("ts") or "")
+        try:
+            return int(datetime.fromisoformat(ts).timestamp() * 1000)
+        except (TypeError, ValueError):
+            return int(time.time() * 1000)
+
+    def frame_uid(self, frame_id: str) -> str:
+        """按短号取帧的全局唯一 uid；不存在或已淘汰返回空串。"""
+        target = str(frame_id)
+        with self._lock:
+            for item in self._frames.snapshot():
+                if str(item.get("id")) == target:
+                    return str(item.get("uid") or "")
+        return ""
 
     def frame_count(self) -> int:
         """当前保存的帧数。"""

@@ -84,7 +84,7 @@ python pc_sensor_app.py --stdio --data-dir /tmp/pc-sensor-data
 
 | 字段 | 说明 |
 |------|------|
-| instance_id | 桌面端写入的实例标识（可选），仅用于状态回显 |
+| instance_id | 桌面端写入的实例标识（可选）：`ping` 回显，并作为预览帧 uid 的前缀（取前 8 位小写字母 / 数字，空或无效时用 `local`） |
 
 > 旧的 `server_host` / `server_port` / `agent_token` 字段已废弃：引擎不监听端口，读到也会忽略。
 
@@ -158,18 +158,23 @@ python pc_sensor_app.py --stdio --data-dir /tmp/pc-sensor-data
 `thumb` / `text` / `ocr.text` / `elements_preview`，也不含 `_` 开头的内部字段）：
 
 ```
-id, ts, trigger, trigger_detail, process, title,
+id, uid, ts, trigger, trigger_detail, process, title,
 text_source, text_chars,
 ocr_engine, ocr_chars, ocr_ms,
 elements, aligned, deduped_hits,
 text_head, ocr_skip
 ```
 
-`text_head` 是该帧融合文本的前 120 字（换行与连续空白压成单空格），用于列表行摘要；
+`id` 是会话内短号（`f1`、`f2`…，引擎重启后从 1 重新计数，桌面界面继续用它）；
+`uid` 是全局唯一标识 `<instance8>-<epoch_ms>-<seq>-<rand4>`（`config.json` 的
+`instance_id` 前 8 位小写字母 / 数字 + 帧采集毫秒时间戳 + 会话内序号 + 4 位随机
+小写十六进制，实例缺失时前缀为 `local`），只用于上传与排查，**跨进程重启、同一秒
+重启、跨设备都不会撞号**。`text_head` 是该帧融合文本的前
+120 字（换行与连续空白压成单空格），用于列表行摘要；
 没有文本时为空串。`elements` 来自 `uia.elements`（UIA 树真实节点数）。`ocr_skip` 是本帧
 未跑 OCR 的中文原因（空串 = 跑过 OCR 或与触发判断无关），文案见「OCR 触发条件」。
 
-**`preview.frame`**：`{"id": "<帧 id>"}`（必填非空）→ 该帧完整记录：`id / ts / thumb /
+**`preview.frame`**：`{"id": "<帧 id>"}`（必填非空）→ 该帧完整记录：`id / uid / ts / thumb /
 width / height / change_ratio / process / title / trigger / trigger_detail / text_source /
 text / text_chars / text_hash / aligned / deduped_hits / uia{...} / elements_preview[] /
 ocr{engine,ms,lang,chars,truncated,text,detail} / ocr_skip`；帧不存在或已被淘汰返回
@@ -210,7 +215,8 @@ ocr{engine,ms,lang,chars,truncated,text,detail} / ocr_skip`；帧不存在或已
   "t": "11:26:21",
   "t_iso": "<帧 ts>",
   "payload": {
-    "frame_id": "f42", "ts": "<帧 ts>", "process": "chrome.exe", "title": "窗口标题",
+    "frame_id": "a1b2c3d4-1795691234567-42-0f3a", "frame_local_id": "f42",
+    "ts": "<帧 ts>", "process": "chrome.exe", "title": "窗口标题",
     "url": "https://…", "trigger": "app_switch", "trigger_detail": "Code.exe → chrome.exe",
     "text_source": "uia|ocr|hybrid|none", "text": "<融合文本，≤4000 字>", "text_chars": 1234,
     "ocr_engine": "winsdk", "ocr_text": "<OCR 文本，≤4000 字>", "ocr_ms": 25,
@@ -220,6 +226,11 @@ ocr{engine,ms,lang,chars,truncated,text,detail} / ocr_skip`；帧不存在或已
 }
 ```
 
+- **`frame_id` 是全局唯一 uid**：`<instance8>-<epoch_ms>-<seq>-<rand4>`——`config.json`
+  的 `instance_id` 前 8 位小写字母 / 数字（缺失或无效时前缀为 `local`）+ 该帧采集
+  时刻的毫秒时间戳 + 会话内序号 + 4 位随机小写十六进制。后端按它落盘 / 去重；
+  `frame_local_id` 是会话内短号（`f42`），便于和桌面「采集历史」对照。**引擎重启后
+  短号会从 `f1` 重新计数，但 uid 因时间戳与随机段不会重复（包括同一秒内重启）**。
 - **默认不附图**：截图开关关闭时事件里没有 `thumb`、没有整图 JPEG、没有任何 base64。
 - 体积：`text` / `ocr_text` 各最多 4000 字；文本部分序列化（UTF-8）不超过 **16 KiB**，
   中文正文按三字节计容易超限，超限时继续收缩正文并把 `truncated` 置 true
@@ -257,7 +268,7 @@ ocr{engine,ms,lang,chars,truncated,text,detail} / ocr_skip`；帧不存在或已
 | `upload_images_enabled` | bool | `false` | 是否随 `pc_preview` 一起上传截图；必须在 `upload_enabled=true` 时才生效 |
 | `upload_image_quality` | str | `"full"` | `full`：采集时编码的整图 JPEG（1280 宽、质量 65，约 80–150 KB）；`thumb`：帧上已有的缩略图（800 宽、质量 55，约 40–70 KB） |
 
-附图时 `payload` 在 21 个文本字段之后**追加**（顺序固定）：
+附图时 `payload` 在 22 个文本字段之后**追加**（顺序固定）：
 
 ```json
 "image_mime": "image/jpeg",

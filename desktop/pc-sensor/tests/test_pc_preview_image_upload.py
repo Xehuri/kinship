@@ -174,7 +174,7 @@ def test_status_echoes_images_config_after_patch(tmp_path, monkeypatch):
 
 
 def test_images_disabled_keeps_text_only_payload(tmp_path):
-    """upload_enabled 开着但截图关着：payload 仍是 21 字段，无任何 image_*。"""
+    """upload_enabled 开着但截图关着：payload 仍是 22 字段，无任何 image_*。"""
     sink = RecordingSink()
     service = _service(tmp_path, sink=sink, uia=FakeUia(text="界面文本"))
     service.update_config({"upload_enabled": True})

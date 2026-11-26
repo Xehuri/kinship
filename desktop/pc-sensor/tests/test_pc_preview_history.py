@@ -22,9 +22,10 @@ from test_pc_preview_fakes import (
     solid_image,
 )
 
-# preview.history 摘要的字段集合与顺序（契约 §1.1 + text_head / ocr_skip）
+# preview.history 摘要的字段集合与顺序（契约 §1.1 + uid / text_head / ocr_skip）
 SUMMARY_FIELDS = [
     "id",
+    "uid",
     "ts",
     "trigger",
     "trigger_detail",
@@ -45,6 +46,7 @@ SUMMARY_FIELDS = [
 # 完整帧（preview.frame）应有的字段集合（与 store.frames() 单条一致）
 FULL_FRAME_FIELDS = {
     "id",
+    "uid",
     "ts",
     "thumb",
     "width",

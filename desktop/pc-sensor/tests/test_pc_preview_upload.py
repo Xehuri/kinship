@@ -43,9 +43,10 @@ from test_pc_preview_fakes import (
 WHITE = (255, 255, 255)
 GRAY = (128, 128, 128)
 
-# 契约 §2.2 的 payload 字段（顺序固定）
+# 契约 §2.2 的 payload 字段（顺序固定；frame_id 是全局唯一 uid，frame_local_id 是短号）
 PAYLOAD_FIELDS = [
     "frame_id",
+    "frame_local_id",
     "ts",
     "process",
     "title",
@@ -182,7 +183,8 @@ def test_upload_delivers_one_event_per_saved_frame(tmp_path):
         assert event["type"] == "pc_preview"
         assert len(event["t"].split(":")) == 3
         assert event["t_iso"] == frame["ts"]
-        assert event["payload"]["frame_id"] == frame["id"]
+        assert event["payload"]["frame_id"] == frame["uid"]
+        assert event["payload"]["frame_local_id"] == frame["id"]
         assert event["payload"]["ts"] == frame["ts"]
         assert event["payload"]["trigger"] == "manual"
         assert set(event["payload"]) == set(PAYLOAD_FIELDS)

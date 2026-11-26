@@ -663,6 +663,7 @@ def test_preview_frames_and_frame_image(preview):
     frame = frames["frames"][0]
     assert set(frame) == {
         "id",
+        "uid",
         "ts",
         "thumb",
         "width",
@@ -1021,6 +1022,7 @@ def test_run_stdio_emits_status_events_when_enabled():
 # preview.history 摘要字段顺序（契约 §1.1 + text_head / ocr_skip）
 SUMMARY_FIELDS = [
     "id",
+    "uid",
     "ts",
     "trigger",
     "trigger_detail",

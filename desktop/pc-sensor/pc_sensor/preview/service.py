@@ -57,7 +57,7 @@ from .capture import (
 )
 from .clipboard import ClipboardReader
 from .ocr import OCRChain, normalize_text
-from .store import APP_EVENT_LIMIT, PreviewStore
+from .store import APP_EVENT_LIMIT, PreviewStore, normalize_instance_slug
 from .uia import UiaReader
 from .windows import (
     WINDOWS_LIMIT_DEFAULT,
@@ -213,9 +213,10 @@ HISTORY_LIMIT_MAX = 60
 # 摘要里的正文开头长度（列表行展示用，压成单行）
 TEXT_HEAD_MAX_CHARS = 120
 # preview.history 与 preview.frame 事件的摘要字段顺序（契约 §1.1 的字段在前，
-# text_head / ocr_skip 是追加字段）
+# text_head / ocr_skip 是追加字段；uid 是追加的全局唯一标识）
 FRAME_SUMMARY_FIELDS = (
     "id",
+    "uid",
     "ts",
     "trigger",
     "trigger_detail",
@@ -308,6 +309,7 @@ def frame_summary(frame: dict[str, Any]) -> dict[str, Any]:
     ocr_info = ocr if isinstance(ocr, dict) else {}
     return {
         "id": str(payload.get("id") or ""),
+        "uid": str(payload.get("uid") or ""),
         "ts": str(payload.get("ts") or ""),
         "trigger": str(payload.get("trigger") or ""),
         "trigger_detail": str(payload.get("trigger_detail") or ""),
@@ -486,9 +488,10 @@ def build_upload_event(
     Returns:
         ``{"type": "pc_preview", "t": "HH:MM:SS", "t_iso": "<帧 ts>", "payload": {...}}``。
         未附图时 payload 只有文本与元数据（不含 ``thumb`` / JPEG / base64 图像）；
-        ``text`` 与 ``ocr_text`` 各不超过 4000 字，文本部分序列化后不超过 16 KiB。
-        附图时 payload 追加 ``image_mime`` / ``image_quality`` / ``image_bytes`` /
-        ``image_base64``，命中跳过规则时改为只写 ``image_skip``（中文原因）。
+        ``frame_id`` 是帧的全局唯一 ``uid``（旧帧缺失时回退短号），``frame_local_id``
+        是会话内短号（``f12``）；``text`` 与 ``ocr_text`` 各不超过 4000 字，文本部分
+        序列化后不超过 16 KiB。附图时 payload 追加 ``image_mime`` / ``image_quality`` /
+        ``image_bytes`` / ``image_base64``，命中跳过规则时改为只写 ``image_skip``（中文原因）。
     """
     record = frame if isinstance(frame, dict) else {}
     uia = record.get("uia")
@@ -497,7 +500,9 @@ def build_upload_event(
     ocr_info = ocr if isinstance(ocr, dict) else {}
     moment = at if at is not None else _now()
     payload: dict[str, Any] = {
-        "frame_id": str(record.get("id") or ""),
+        # 上传载荷用全局唯一 uid（旧帧没有 uid 时回退短号），短号另开一栏便于对照
+        "frame_id": str(record.get("uid") or record.get("id") or ""),
+        "frame_local_id": str(record.get("id") or ""),
         "ts": str(record.get("ts") or ""),
         "process": str(record.get("process") or ""),
         "title": str(record.get("title") or ""),
@@ -700,6 +705,7 @@ class PreviewService:
         self,
         config_path: str,
         *,
+        instance_id: str = "",
         capturer: Any | None = None,
         ocr_chain: Any | None = None,
         clipboard: Any | None = None,
@@ -714,6 +720,8 @@ class PreviewService:
 
         Args:
             config_path: preview_config.json 路径；空串表示不持久化。
+            instance_id: 桌面端写入的实例标识（``config.json`` 的 ``instance_id``）；
+                只取前 8 位 slug（小写字母 / 数字）作帧 uid 前缀，空则回退 ``local``。
             capturer / ocr_chain / clipboard / activity / apps / uia: 可注入替身
                 （测试用），默认使用真实平台实现。
             windows: 窗口枚举器替身（``preview.windows`` 用），缺省用 Windows 实现。
@@ -728,6 +736,7 @@ class PreviewService:
         self._store = PreviewStore(
             max_frames=self._config["max_frames"],
             max_clipboard=self._config["max_clipboard"],
+            instance_slug=normalize_instance_slug(instance_id),
         )
         self._capturer = capturer if capturer is not None else ScreenCapturer()
         self._ocr = ocr_chain if ocr_chain is not None else OCRChain()
@@ -1254,6 +1263,8 @@ class PreviewService:
         }
         frame_id = self._store.add_frame(frame, jpeg=full_jpeg)
         frame["id"] = frame_id
+        # store 在 add_frame 里生成全局唯一 uid，这里取回来供摘要与上传载荷使用
+        frame["uid"] = self._store.frame_uid(frame_id)
         self._store.note_trigger(trigger)
         self._finish_capture(image, text_hash)
         self._last_screen_error = ""
