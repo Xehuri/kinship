@@ -600,7 +600,7 @@ async function backToMain(): Promise<void> {
             <div class="section-heading">
               <h2 id="preview-title">数据预览</h2>
               <p>
-                直接查看 PC 采集端在本机采集到的屏幕帧、OCR、应用时长、剪贴板与活跃度。默认只保存在本机内存，可在「采集设置」里开启上传（只上传文本与元数据，不上传截图）。
+                直接查看 PC 采集端在本机采集到的屏幕帧、OCR、应用时长、剪贴板与活跃度。默认只保存在本机内存；可在「采集设置」里开启上传（文本与元数据默认上传，截图需单独开启，开启后保存到服务端的每日 screenshots 目录）。
               </p>
             </div>
 

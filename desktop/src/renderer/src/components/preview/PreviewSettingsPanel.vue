@@ -6,6 +6,7 @@ import type {
   PreviewOcrTriggerMode,
   PreviewSourceKey,
   PreviewStatus,
+  PreviewUploadImageQuality,
 } from '../../../../shared/types'
 import ToggleSwitch from '../ToggleSwitch.vue'
 import type { PreviewFormState } from './usePreviewConfigForm'
@@ -41,10 +42,16 @@ const props = defineProps<{
   ocrMinLinesError: string
   /** 上传到服务器开关的表单值（开关立即 patch）。 */
   uploadEnabled: boolean
+  /** 上传截图开关的表单值（仅上传总开关开启时可用，默认关闭）。 */
+  uploadImagesEnabled: boolean
+  /** 截图质量表单值（默认 full）。 */
+  uploadImageQuality: PreviewUploadImageQuality
   /** 上传状态（`status.upload`）；旧引擎缺失为 null。 */
   uploadStatus: PreviewUploadStatusView | null
   /** 能力探测：旧引擎没有 `status.upload` 时整组隐藏。 */
   uploadSupported: boolean
+  /** 能力探测：旧引擎没有 `status.upload.imagesEnqueued` 时截图组整组隐藏。 */
+  uploadImagesSupported: boolean
 }>()
 
 const emit = defineEmits<{
@@ -59,6 +66,8 @@ const emit = defineEmits<{
   (event: 'update:ocr-min-lines', value: string): void
   (event: 'update:ocr-force-processes', value: string): void
   (event: 'update:upload-enabled', value: boolean): void
+  (event: 'update:upload-images-enabled', value: boolean): void
+  (event: 'update:upload-image-quality', value: PreviewUploadImageQuality): void
 }>()
 
 const disabled = computed(() => props.status === null)
@@ -98,16 +107,38 @@ const ocrNote = computed(() => {
   return engine.length > 0 ? `实际生效引擎：${engine}` : 'OCR 可用，等待首次识别。'
 })
 
-/** 隐私提示标题：开启上传后不能再写「仅本机」，改成「上传已开启（仅文本）」。 */
-const privacyTitle = computed(() =>
-  props.uploadStatus?.enabled === true ? '上传已开启（仅文本）' : '默认仅本机',
-)
+/** 截图保存目录说明（契约 §5；文本插值渲染，避免模板里出现裸尖括号）。 */
+const uploadImagesHint =
+  '保存到服务端 daily/<日期>/screenshots/（与 audio、pc_preview.jsonl 同级）'
+
+/** 上传范围说明：旧引擎没有截图能力时仍按「不上传截图」表述。 */
+const uploadNote = computed(() => {
+  const base =
+    '只上传文本与元数据（时间、触发、应用/窗口/网址、结构化文本、OCR 文本、字数、来源）'
+  const images = props.uploadImagesSupported
+    ? '；截图默认不上传，需要时在下方「上传截图」里单独开启。'
+    : '，不上传截图或缩略图。'
+  return `${base}${images}走现有 PC 采集上报通道。`
+})
+
+/**
+ * 隐私提示标题：开启上传后不能再写「仅本机」；截图上传也开启时写「文本与截图」，
+ * 否则保持「仅文本」。
+ */
+const privacyTitle = computed(() => {
+  if (props.uploadStatus?.enabled !== true) return '默认仅本机'
+  return props.uploadImagesSupported && props.uploadImagesEnabled
+    ? '上传已开启（文本与截图）'
+    : '上传已开启（仅文本）'
+})
 
 const privacyText = computed(() => {
   const text = props.status?.privacy?.trim() ?? ''
-  return text.length > 0
-    ? text
-    : '屏幕帧、结构化文本、OCR、应用时长、剪贴板与活跃度默认只保存在本机内存；开启上传后只上传文本与元数据，不上传截图；所有数据都不写入磁盘。'
+  if (text.length > 0) return text
+  const images = props.uploadImagesSupported
+    ? '截图默认不上传（需在上方「上传截图」里单独开启）'
+    : '不上传截图或缩略图'
+  return `屏幕帧、结构化文本、OCR、应用时长、剪贴板与活跃度默认只保存在本机内存；开启上传后只上传文本与元数据，${images}；所有数据都不写入磁盘。`
 })
 
 const engineOptions = computed<readonly PreviewOcrEngine[]>(() => props.ocrEngines)
@@ -117,10 +148,11 @@ function uploadCount(value: number): number {
 }
 
 /**
- * 上传状态行三态（契约 §5.1）：
+ * 上传状态行（契约 §5）：
  * - 关闭：`未开启上传；数据只在本机内存。`
- * - 开启：`已上传 N 帧 · 队列 M 条 · 最近 <时间或 —>`
- * - 有错误：在开启文案后追加 ` · 最近错误：<原因>`，并用警示色。
+ * - 开启：`已上传 N 帧 · 队列 M 条 · 最近 <时间或 —>`；新引擎再追加
+ *   `· 截图 K 张`，有最近截图时间时追加 `· 最近截图 <时间>`；
+ * - 有错误：末尾追加 ` · 最近错误：<原因>`，并用警示色。
  */
 const uploadStatusText = computed(() => {
   const upload = props.uploadStatus
@@ -131,6 +163,11 @@ const uploadStatusText = computed(() => {
     `队列 ${uploadCount(upload.pending)} 条`,
     `最近 ${lastUploadAt.length > 0 ? lastUploadAt : '—'}`,
   ]
+  if (props.uploadImagesSupported) {
+    parts.push(`截图 ${uploadCount(upload.imagesEnqueued)} 张`)
+    const lastImageAt = typeof upload.lastImageAt === 'string' ? upload.lastImageAt.trim() : ''
+    if (lastImageAt.length > 0) parts.push(`最近截图 ${lastImageAt}`)
+  }
   const error = typeof upload.lastError === 'string' ? upload.lastError.trim() : ''
   if (error.length > 0) parts.push(`最近错误：${error}`)
   return parts.join(' · ')
@@ -163,6 +200,10 @@ function onOcrEngineChange(event: Event): void {
 
 function onOcrTriggerModeChange(event: Event): void {
   emit('update:ocr-trigger-mode', selectValue(event) === 'always' ? 'always' : 'auto')
+}
+
+function onUploadImageQualityChange(event: Event): void {
+  emit('update:upload-image-quality', selectValue(event) === 'thumb' ? 'thumb' : 'full')
 }
 </script>
 
@@ -389,9 +430,44 @@ function onOcrTriggerModeChange(event: Event): void {
           @update:model-value="emit('update:upload-enabled', $event)"
         />
       </div>
-      <p class="preview-settings__upload-note">
-        只上传文本与元数据（时间、触发、应用/窗口/网址、结构化文本、OCR 文本、字数、来源），不上传截图或缩略图。走现有 PC 采集上报通道。
+      <p class="preview-settings__upload-note">{{ uploadNote }}</p>
+      <div
+        v-if="uploadImagesSupported"
+        class="preview-settings__upload-row preview-settings__upload-images"
+      >
+        <div class="preview-settings__upload-text">
+          <span class="preview-settings__upload-label">上传截图</span>
+          <small class="preview-settings__upload-hint">{{ uploadImagesHint }}</small>
+        </div>
+        <ToggleSwitch
+          :model-value="uploadImagesEnabled"
+          label="上传截图"
+          test-id="preview-upload-images"
+          :disabled="disabled || !uploadEnabled"
+          @update:model-value="emit('update:upload-images-enabled', $event)"
+        />
+      </div>
+      <p
+        v-if="uploadImagesSupported && !uploadEnabled"
+        class="preview-settings__upload-gate"
+        data-test="preview-upload-images-gate"
+      >
+        先开启上传到服务器
       </p>
+      <div v-if="uploadImagesSupported" class="field preview-settings__upload-quality">
+        <label class="field__label" for="preview-upload-image-quality">截图质量</label>
+        <select
+          id="preview-upload-image-quality"
+          class="input"
+          data-test="preview-upload-image-quality"
+          :value="uploadImageQuality"
+          :disabled="disabled || !uploadEnabled || !uploadImagesEnabled"
+          @change="onUploadImageQualityChange"
+        >
+          <option value="full">原图（1280 宽，约 80–150 KB/帧）</option>
+          <option value="thumb">缩略图（800 宽，约 40–70 KB/帧）</option>
+        </select>
+      </div>
       <p
         class="preview-settings__upload-status"
         :data-tone="uploadStatusTone"
@@ -534,6 +610,22 @@ function onOcrTriggerModeChange(event: Event): void {
   color: var(--text-faint);
   font-size: var(--text-xs);
   line-height: 1.6;
+}
+
+.preview-settings__upload-images {
+  padding-top: var(--space-2);
+  border-top: 1px dashed var(--border);
+}
+
+.preview-settings__upload-gate {
+  margin: 0;
+  color: var(--text-faint);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
+.preview-settings__upload-quality {
+  max-width: 420px;
 }
 
 .preview-settings__upload-status {

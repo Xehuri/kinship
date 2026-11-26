@@ -122,6 +122,8 @@ export function makePreviewUploadStatus(
     lastEnqueueAt: '',
     lastUploadAt: '',
     lastError: '',
+    imagesEnqueued: 0,
+    lastImageAt: '',
     ...overrides,
   }
 }
@@ -136,6 +138,22 @@ export function makePreviewUploadEnabledStatus(
     pending: 2,
     lastEnqueueAt: '2026-11-25T11:20:00+08:00',
     lastUploadAt: '2026-11-25T11:20:03+08:00',
+    ...overrides,
+  })
+}
+
+/**
+ * 开启上传且已随帧上传若干截图（契约 §2.3/§5）：
+ * 配置回显 `uploadImagesEnabled=true`、质量 full，状态行可显示「截图 N 张 · 最近截图 …」。
+ */
+export function makePreviewUploadImagesStatus(
+  overrides: Partial<PreviewUploadStatusFixture> = {},
+): PreviewUploadStatusFixture {
+  return makePreviewUploadEnabledStatus({
+    uploadImagesEnabled: true,
+    uploadImageQuality: 'full',
+    imagesEnqueued: 5,
+    lastImageAt: '2026-11-25T11:20:05+08:00',
     ...overrides,
   })
 }

@@ -23,6 +23,7 @@ import {
   makePreviewUiaSnapshot,
   makePreviewUploadEnabledStatus,
   makePreviewUploadErrorStatus,
+  makePreviewUploadImagesStatus,
   makePreviewWindowEntry,
   makePreviewWindows,
   removeDesktopApi,
@@ -163,6 +164,18 @@ function statusWithoutUpload(): PreviewStatus {
   const next = { ...makePreviewStatus() }
   delete next.upload
   return next
+}
+
+/**
+ * 模拟旧引擎/旧桥接：`status.upload` 在，但缺 `imagesEnqueued`/`lastImageAt`
+ * （能力探测应按不支持隐藏整组截图控件）。
+ */
+function statusWithoutImageUpload(): PreviewStatus {
+  const raw: Record<string, unknown> = { ...makePreviewUploadEnabledStatus() }
+  delete raw.imagesEnqueued
+  delete raw.lastImageAt
+  const upload = raw as unknown as NonNullable<PreviewStatus['upload']>
+  return makePreviewStatus({ upload })
 }
 
 const mounted: VueWrapper[] = []
@@ -906,7 +919,19 @@ describe('数据预览上传到服务器设置', () => {
     expect(panelText).toContain('上传到服务器')
     expect(panelText).toContain('默认关闭。开启后把每次采集的文本与元数据上传到服务器。')
     expect(panelText).toContain('只上传文本与元数据')
-    expect(panelText).toContain('不上传截图或缩略图')
+    expect(panelText).toContain('截图默认不上传')
+
+    // 上传总开关关闭：截图开关可见但禁用，质量下拉禁用，下方给开启提示。
+    expect(wrapper.find('[data-test="preview-upload-images"]').attributes('aria-checked')).toBe(
+      'false',
+    )
+    expect(wrapper.find('[data-test="preview-upload-images"]').attributes('disabled')).toBe('')
+    expect(wrapper.find('[data-test="preview-upload-image-quality"]').attributes('disabled')).toBe(
+      '',
+    )
+    expect(wrapper.find('[data-test="preview-upload-images-gate"]').text()).toBe(
+      '先开启上传到服务器',
+    )
 
     const statusLine = wrapper.find('[data-test="preview-upload-status"]')
     expect(statusLine.text()).toBe('未开启上传；数据只在本机内存。')
@@ -919,6 +944,13 @@ describe('数据预览上传到服务器设置', () => {
     // 保存成功后按引擎返回状态回填：开关切到开启、状态行显示计数。
     expect(wrapper.find('[data-test="preview-upload-enabled"]').attributes('aria-checked')).toBe(
       'true',
+    )
+    // 总开关开启后截图开关解禁（截图本身仍默认关闭）。
+    expect(wrapper.find('[data-test="preview-upload-images"]').attributes('disabled')).toBeUndefined()
+    expect(wrapper.find('[data-test="preview-upload-images-gate"]').exists()).toBe(false)
+    // 截图开关仍关闭，质量下拉继续禁用。
+    expect(wrapper.find('[data-test="preview-upload-image-quality"]').attributes('disabled')).toBe(
+      '',
     )
     expect(wrapper.find('[data-test="preview-upload-status"]').attributes('data-tone')).toBe('ok')
   })
@@ -940,7 +972,9 @@ describe('数据预览上传到服务器设置', () => {
     )
     await switchTab(running, 'settings')
     const normal = running.find('[data-test="preview-upload-status"]')
-    expect(normal.text()).toBe('已上传 12 帧 · 队列 2 条 · 最近 2026-11-25T11:20:03+08:00')
+    expect(normal.text()).toBe(
+      '已上传 12 帧 · 队列 2 条 · 最近 2026-11-25T11:20:03+08:00 · 截图 0 张',
+    )
     expect(normal.attributes('data-tone')).toBe('ok')
 
     const failing = await mountPanel(
@@ -954,7 +988,7 @@ describe('数据预览上传到服务器设置', () => {
     await switchTab(failing, 'settings')
     const broken = failing.find('[data-test="preview-upload-status"]')
     expect(broken.text()).toBe(
-      '已上传 12 帧 · 队列 2 条 · 最近 2026-11-25T11:20:03+08:00 · 最近错误：连接服务器超时',
+      '已上传 12 帧 · 队列 2 条 · 最近 2026-11-25T11:20:03+08:00 · 截图 0 张 · 最近错误：连接服务器超时',
     )
     expect(broken.attributes('data-tone')).toBe('danger')
   })
@@ -973,7 +1007,7 @@ describe('数据预览上传到服务器设置', () => {
     await switchTab(wrapper, 'settings')
 
     expect(wrapper.find('[data-test="preview-upload-status"]').text()).toBe(
-      '已上传 12 帧 · 队列 3 条 · 最近 —',
+      '已上传 12 帧 · 队列 3 条 · 最近 — · 截图 0 张',
     )
   })
 
@@ -988,6 +1022,148 @@ describe('数据预览上传到服务器设置', () => {
     expect(wrapper.find('[data-test="preview-upload-enabled"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="preview-upload-status"]').exists()).toBe(false)
     expect(panelOf(wrapper, 'settings').text()).not.toContain('上传到服务器')
+  })
+
+  it('截图开关与质量下拉：默认关闭/full，改动立即下发对应 patch', async () => {
+    const api = makePreviewApi({
+      getPreviewStatus: vi.fn().mockResolvedValue({
+        ok: true,
+        data: makePreviewStatus({ upload: makePreviewUploadEnabledStatus() }),
+      }),
+      savePreviewConfig: vi.fn().mockResolvedValue({
+        ok: true,
+        data: makePreviewStatus({ upload: makePreviewUploadEnabledStatus() }),
+      }),
+    })
+    const wrapper = await mountPanel(api)
+    await switchTab(wrapper, 'settings')
+
+    const imagesToggle = wrapper.find('[data-test="preview-upload-images"]')
+    expect(imagesToggle.attributes('aria-label')).toBe('上传截图')
+    expect(imagesToggle.attributes('aria-checked')).toBe('false')
+    expect(imagesToggle.attributes('disabled')).toBeUndefined()
+
+    const panelText = panelOf(wrapper, 'settings').text()
+    expect(panelText).toContain('上传截图')
+    expect(panelText).toContain(
+      '保存到服务端 daily/<日期>/screenshots/（与 audio、pc_preview.jsonl 同级）',
+    )
+
+    const quality = wrapper.find('[data-test="preview-upload-image-quality"]')
+    expect((quality.element as HTMLSelectElement).value).toBe('full')
+    expect(quality.findAll('option').map((option) => option.text())).toEqual([
+      '原图（1280 宽，约 80–150 KB/帧）',
+      '缩略图（800 宽，约 40–70 KB/帧）',
+    ])
+    // 截图开关关闭时质量下拉不可用。
+    expect(quality.attributes('disabled')).toBe('')
+
+    await imagesToggle.trigger('click')
+    await flushPromises()
+
+    expect(api.savePreviewConfig).toHaveBeenLastCalledWith({ uploadImagesEnabled: true })
+    expect(wrapper.find('[data-test="preview-upload-images"]').attributes('aria-checked')).toBe(
+      'true',
+    )
+    expect(
+      wrapper.find('[data-test="preview-upload-image-quality"]').attributes('disabled'),
+    ).toBeUndefined()
+
+    await wrapper.find('[data-test="preview-upload-image-quality"]').setValue('thumb')
+    await flushPromises()
+
+    expect(api.savePreviewConfig).toHaveBeenLastCalledWith({ uploadImageQuality: 'thumb' })
+  })
+
+  it('截图开关与质量从 status.upload 回显回填；缺字段时默认 false/full', async () => {
+    const echoed = await mountPanel(
+      makePreviewApi({
+        getPreviewStatus: vi.fn().mockResolvedValue({
+          ok: true,
+          data: makePreviewStatus({
+            upload: makePreviewUploadImagesStatus({ uploadImageQuality: 'thumb' }),
+          }),
+        }),
+      }),
+    )
+    await switchTab(echoed, 'settings')
+
+    expect(echoed.find('[data-test="preview-upload-images"]').attributes('aria-checked')).toBe(
+      'true',
+    )
+    expect(
+      (echoed.find('[data-test="preview-upload-image-quality"]').element as HTMLSelectElement).value,
+    ).toBe('thumb')
+
+    const fallback = await mountPanel(
+      makePreviewApi({
+        getPreviewStatus: vi.fn().mockResolvedValue({
+          ok: true,
+          data: makePreviewStatus({ upload: makePreviewUploadEnabledStatus() }),
+        }),
+      }),
+    )
+    await switchTab(fallback, 'settings')
+
+    expect(fallback.find('[data-test="preview-upload-images"]').attributes('aria-checked')).toBe(
+      'false',
+    )
+    expect(
+      (fallback.find('[data-test="preview-upload-image-quality"]').element as HTMLSelectElement)
+        .value,
+    ).toBe('full')
+  })
+
+  it('旧引擎没有 imagesEnqueued 时整组截图控件隐藏、状态行不含截图', async () => {
+    const wrapper = await mountPanel(
+      makePreviewApi({
+        getPreviewStatus: vi.fn().mockResolvedValue({ ok: true, data: statusWithoutImageUpload() }),
+      }),
+    )
+    await switchTab(wrapper, 'settings')
+
+    expect(wrapper.find('[data-test="preview-upload-enabled"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="preview-upload-images"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="preview-upload-image-quality"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="preview-upload-images-gate"]').exists()).toBe(false)
+    // 旧引擎连截图目录与开启提示都不该出现。
+    expect(panelOf(wrapper, 'settings').text()).not.toContain('保存到服务端 daily/')
+    expect(panelOf(wrapper, 'settings').text()).not.toContain('先开启上传到服务器')
+    expect(wrapper.find('[data-test="preview-upload-status"]').text()).toBe(
+      '已上传 12 帧 · 队列 2 条 · 最近 2026-11-25T11:20:03+08:00',
+    )
+  })
+
+  it('状态行显示截图数与最近截图时间，无最近截图时省略', async () => {
+    const withRecent = await mountPanel(
+      makePreviewApi({
+        getPreviewStatus: vi.fn().mockResolvedValue({
+          ok: true,
+          data: makePreviewStatus({ upload: makePreviewUploadImagesStatus() }),
+        }),
+      }),
+    )
+    await switchTab(withRecent, 'settings')
+
+    expect(withRecent.find('[data-test="preview-upload-status"]').text()).toBe(
+      '已上传 12 帧 · 队列 2 条 · 最近 2026-11-25T11:20:03+08:00 · 截图 5 张 · 最近截图 2026-11-25T11:20:05+08:00',
+    )
+
+    const noRecent = await mountPanel(
+      makePreviewApi({
+        getPreviewStatus: vi.fn().mockResolvedValue({
+          ok: true,
+          data: makePreviewStatus({
+            upload: makePreviewUploadImagesStatus({ lastImageAt: '' }),
+          }),
+        }),
+      }),
+    )
+    await switchTab(noRecent, 'settings')
+
+    expect(noRecent.find('[data-test="preview-upload-status"]').text()).toBe(
+      '已上传 12 帧 · 队列 2 条 · 最近 2026-11-25T11:20:03+08:00 · 截图 5 张',
+    )
   })
 
   it('隐私提示标题随上传开关切换，兜底文案不再承诺不上传', async () => {
@@ -1005,7 +1181,7 @@ describe('数据预览上传到服务器设置', () => {
     expect(offNotice.text()).toContain('默认仅本机')
     expect(offNotice.text()).not.toContain('上传已开启')
     expect(offNotice.text()).toContain(
-      '屏幕帧、结构化文本、OCR、应用时长、剪贴板与活跃度默认只保存在本机内存；开启上传后只上传文本与元数据，不上传截图；所有数据都不写入磁盘。',
+      '屏幕帧、结构化文本、OCR、应用时长、剪贴板与活跃度默认只保存在本机内存；开启上传后只上传文本与元数据，截图默认不上传（需在上方「上传截图」里单独开启）；所有数据都不写入磁盘。',
     )
 
     const on = await mountPanel(
@@ -1021,6 +1197,21 @@ describe('数据预览上传到服务器设置', () => {
     const onNotice = on.find('[data-test="preview-privacy"]')
     expect(onNotice.text()).toContain('上传已开启（仅文本）')
     expect(onNotice.text()).not.toContain('默认仅本机')
+
+    // 截图上传也开启时，隐私标题不能再写「仅文本」。
+    const withImages = await mountPanel(
+      makePreviewApi({
+        getPreviewStatus: vi.fn().mockResolvedValue({
+          ok: true,
+          data: makePreviewStatus({ privacy: '', upload: makePreviewUploadImagesStatus() }),
+        }),
+      }),
+    )
+    await switchTab(withImages, 'settings')
+
+    expect(withImages.find('[data-test="preview-privacy"]').text()).toContain(
+      '上传已开启（文本与截图）',
+    )
   })
 })
 

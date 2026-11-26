@@ -72,6 +72,7 @@ const {
   maxFramesSupported,
   ocrTriggerSupported,
   uploadSupported,
+  uploadImagesSupported,
   intervalError,
   minIntervalError,
   maxFramesError,
@@ -412,8 +413,11 @@ function onKeydown(event: KeyboardEvent): void {
           :ocr-min-chars-error="ocrMinCharsError"
           :ocr-min-lines-error="ocrMinLinesError"
           :upload-enabled="form.uploadEnabled"
+          :upload-images-enabled="form.uploadImagesEnabled"
+          :upload-image-quality="form.uploadImageQuality"
           :upload-status="uploadStatus"
           :upload-supported="uploadSupported"
+          :upload-images-supported="uploadImagesSupported"
           @update:capture-mode="configForm.setCaptureMode"
           @update:interval="configForm.setIntervalSeconds"
           @update:min-interval="configForm.setMinIntervalSeconds"
@@ -425,6 +429,8 @@ function onKeydown(event: KeyboardEvent): void {
           @update:ocr-min-lines="configForm.setOcrMinLines"
           @update:ocr-force-processes="configForm.setOcrForceProcesses"
           @update:upload-enabled="configForm.setUploadEnabled"
+          @update:upload-images-enabled="configForm.setUploadImagesEnabled"
+          @update:upload-image-quality="configForm.setUploadImageQuality"
         />
       </div>
     </div>

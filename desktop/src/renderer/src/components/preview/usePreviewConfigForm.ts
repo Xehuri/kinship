@@ -7,6 +7,7 @@ import type {
   PreviewOcrTriggerMode,
   PreviewSourceKey,
   PreviewStatus,
+  PreviewUploadImageQuality,
 } from '../../../../shared/types'
 import type {
   PreviewPatch,
@@ -32,6 +33,9 @@ export const PREVIEW_MIN_INTERVAL_MAX = 60
 export const PREVIEW_MAX_FRAMES_MIN = 1
 export const PREVIEW_MAX_FRAMES_MAX = 60
 
+/** 截图上传质量默认值（引擎 `upload_image_quality` 缺省 full）。 */
+export const PREVIEW_UPLOAD_IMAGE_QUALITY_DEFAULT: PreviewUploadImageQuality = 'full'
+
 /**
  * OCR 触发条件的范围与默认值（与引擎侧默认配置一致）。
  * 默认最少 0 字、最少 7 行：0 字表示不按字符数判断，7 行表示非空行少于 7 行就跑 OCR。
@@ -51,10 +55,36 @@ export function ocrTriggerOf(status: PreviewStatus | null): PreviewOcrTriggerCon
   return trigger === undefined ? null : trigger
 }
 
+/**
+ * `status.upload` 里可选的截图配置回显：新桥接/新引擎回带当前开关与质量，
+ * 旧桥接只有统计字段。缺失时由表单按「首次加载用默认、保存后保留本机输入」降级。
+ */
+interface PreviewUploadImageConfigEcho {
+  readonly uploadImagesEnabled?: boolean
+  readonly uploadImageQuality?: PreviewUploadImageQuality
+}
+
+function uploadImageConfigOf(status: PreviewStatus | null): PreviewUploadImageConfigEcho {
+  const upload = status?.upload
+  if (upload === undefined) return {}
+  return {
+    ...(typeof upload.uploadImagesEnabled === 'boolean'
+      ? { uploadImagesEnabled: upload.uploadImagesEnabled }
+      : {}),
+    ...(upload.uploadImageQuality === 'full' || upload.uploadImageQuality === 'thumb'
+      ? { uploadImageQuality: upload.uploadImageQuality }
+      : {}),
+  }
+}
+
 export interface PreviewFormState {
   enabled: boolean
   /** 上传到服务器（引擎 `upload_enabled`）；默认关闭。 */
   uploadEnabled: boolean
+  /** 上传截图（引擎 `upload_images_enabled`）；仅上传总开关开启时生效，默认关闭。 */
+  uploadImagesEnabled: boolean
+  /** 截图质量（引擎 `upload_image_quality`）；默认 full。 */
+  uploadImageQuality: PreviewUploadImageQuality
   captureMode: PreviewCaptureMode
   ocrEngine: string
   intervalSeconds: string
@@ -129,6 +159,8 @@ export function usePreviewConfigForm(options: {
   const form = reactive<PreviewFormState>({
     enabled: false,
     uploadEnabled: false,
+    uploadImagesEnabled: false,
+    uploadImageQuality: PREVIEW_UPLOAD_IMAGE_QUALITY_DEFAULT,
     captureMode: 'event',
     ocrEngine: 'auto',
     intervalSeconds: String(PREVIEW_INTERVAL_DEFAULT),
@@ -170,6 +202,14 @@ export function usePreviewConfigForm(options: {
 
   /** 能力探测：旧引擎的 `status.upload` 缺失时「上传到服务器」整组隐藏。 */
   const uploadSupported = computed(() => typeof options.status.value?.upload !== 'undefined')
+
+  /**
+   * 能力探测（契约 §5）：旧引擎没有 `status.upload.imagesEnqueued` 时，
+   * 整个截图上传组（开关 + 质量下拉）隐藏。
+   */
+  const uploadImagesSupported = computed(
+    () => typeof options.status.value?.upload?.imagesEnqueued === 'number',
+  )
 
   const intervalError = computed(() =>
     rangeError(
@@ -214,8 +254,16 @@ export function usePreviewConfigForm(options: {
 
   function seed(next: PreviewStatus): void {
     const view = statusViewOf(next)
+    const imageConfig = uploadImageConfigOf(next)
     form.enabled = next.enabled
     form.uploadEnabled = next.upload?.enabled === true
+    // 截图配置：新桥接有回显就采用；旧桥接缺字段时首次按默认、保存后用本机输入。
+    form.uploadImagesEnabled =
+      imageConfig.uploadImagesEnabled ??
+      (seeded.value ? form.uploadImagesEnabled : false)
+    form.uploadImageQuality =
+      imageConfig.uploadImageQuality ??
+      (seeded.value ? form.uploadImageQuality : PREVIEW_UPLOAD_IMAGE_QUALITY_DEFAULT)
     form.captureMode = next.captureMode === 'interval' ? 'interval' : 'event'
     const selected = next.ocr?.selected
     form.ocrEngine = typeof selected === 'string' && selected.length > 0 ? selected : 'auto'
@@ -302,6 +350,20 @@ export function usePreviewConfigForm(options: {
     form.uploadEnabled = value
     localRevision += 1
     submit({ uploadEnabled: value })
+  }
+
+  /** 「上传截图」开关：立即 patch `uploadImagesEnabled`（默认关闭，仅总开关开启时可用）。 */
+  function setUploadImagesEnabled(value: boolean): void {
+    form.uploadImagesEnabled = value
+    localRevision += 1
+    submit({ uploadImagesEnabled: value })
+  }
+
+  /** 截图质量下拉：full / thumb 立即 patch `uploadImageQuality`。 */
+  function setUploadImageQuality(value: PreviewUploadImageQuality): void {
+    form.uploadImageQuality = value === 'thumb' ? 'thumb' : 'full'
+    localRevision += 1
+    submit({ uploadImageQuality: form.uploadImageQuality })
   }
 
   function setCaptureMode(value: PreviewCaptureMode): void {
@@ -447,6 +509,7 @@ export function usePreviewConfigForm(options: {
     maxFramesSupported,
     ocrTriggerSupported,
     uploadSupported,
+    uploadImagesSupported,
     intervalError,
     minIntervalError,
     maxFramesError,
@@ -454,6 +517,8 @@ export function usePreviewConfigForm(options: {
     ocrMinLinesError,
     setEnabled,
     setUploadEnabled,
+    setUploadImagesEnabled,
+    setUploadImageQuality,
     setCaptureMode,
     setOcrEngine,
     setSource,
