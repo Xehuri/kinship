@@ -27,6 +27,7 @@ import os
 import pytest
 
 from config.config import get_config
+from routers import pc as pc_router
 from services import perception_store, preview_store
 
 _TEST_HOST = f"localhost:{get_config().BACKEND_HTTPS_PORT}"
@@ -42,6 +43,13 @@ def daily_root(tmp_path, monkeypatch):
     base = str(tmp_path / "daily")
     monkeypatch.setattr(perception_store, "_DATA_BASE", base)
     return base
+
+
+@pytest.fixture(autouse=True)
+def _clear_preview_dedupe():
+    """pc_preview 去重表是进程级内存状态：每例清空，避免跨用例互相拦截。"""
+    pc_router._reset_preview_dedupe()
+    yield
 
 
 def _post_sync(client, auth_headers, events,
@@ -132,7 +140,7 @@ class TestPcPreviewIngest:
         assert resp.status_code == 200
         assert resp.json() == {
             "success": True, "count": 1, "total": 1,
-            "preview_count": 1, "image_count": 0,
+            "preview_count": 1, "image_count": 0, "deduped_count": 0,
         }
 
         rows = _read_jsonl(_daily_file(daily_root, _PREVIEW_DATE, "pc_preview.jsonl"))
@@ -164,7 +172,7 @@ class TestPcPreviewIngest:
         assert resp.status_code == 200
         assert resp.json() == {
             "success": True, "count": 4, "total": 4,
-            "preview_count": 2, "image_count": 0,
+            "preview_count": 2, "image_count": 0, "deduped_count": 0,
         }
 
         perception_rows = _read_jsonl(
@@ -196,7 +204,7 @@ class TestPcPreviewIngest:
         assert resp.status_code == 200
         assert resp.json() == {
             "success": True, "count": 1, "total": 1,
-            "preview_count": 0, "image_count": 0,
+            "preview_count": 0, "image_count": 0, "deduped_count": 0,
         }
         assert os.path.exists(
             _daily_file(daily_root, _PREVIEW_DATE, "perception.jsonl"))
@@ -210,7 +218,7 @@ class TestPcPreviewIngest:
         assert resp.status_code == 200
         assert resp.json() == {
             "success": True, "count": 0, "total": 0,
-            "preview_count": 0, "image_count": 0,
+            "preview_count": 0, "image_count": 0, "deduped_count": 0,
         }
         assert not os.path.exists(daily_root)
 

@@ -7,6 +7,10 @@
     daily/{YYYY-MM-DD}/pc_preview.jsonl                        # 文本与元数据
     daily/{YYYY-MM-DD}/screenshots/<HHMMSS>_<frame_id>.jpg      # 可选截图
 
+截图文件名里的 `frame_id` 自契约 2026-11-26 §2.1 起是引擎生成的全局唯一 uid；
+同一帧的重复上报由路由层（`routers/pc.py`）按 (agent, 日期, frame_id) 做进程
+内存幂等去重，重复帧根本不会走到本模块（不写 JSONL、不写截图）。
+
 与 perception_store 的关系：
   - 每日根、日期目录与日期校验**复用** perception_store 的内部函数
     （`_paths_snapshot` / `_date_dir` / `_validate_date_str` / `_today_str`），
@@ -154,8 +158,9 @@ def save_image(date_str: Optional[str], filename: str, data: bytes) -> Optional[
         date_str: 事件日期 YYYY-MM-DD；为 None 时与 append_preview 一致走
             「今天分桶」（perception_store._today_str）。非法日期直接抛
             ValueError（fail-loud，不做任何 IO）。
-        filename: 期望文件名（路由按 `<HHMMSS>_<frame_id>.jpg` 生成）；本函数
-            再做一次清洗，重名追加 `-1` / `-2`。
+        filename: 期望文件名（路由按 `<HHMMSS>_<frame_id>.jpg` 生成，`frame_id`
+            为全局唯一 uid；重复帧已在路由层被去重，不会来这里）；本函数再做
+            一次清洗，重名追加 `-1` / `-2`。
         data: 截图字节，必须是 JPEG（`FF D8 FF` 开头）且 ≤ 2 MiB。
 
     Returns:

@@ -11,6 +11,10 @@ PC 感知数据接收路由
 只留 `image_file` / `image_bytes` / `image_quality` / `image_sha256`。
 **JSONL 中绝不出现 base64**（契约 §3.2 / §7）。
 
+契约 2026-11-26 §2.1（frame_id 全局唯一 + 幂等去重）：`frame_id` 由引擎改为
+全局唯一 uid，后端按 (`_agent_id`, 事件日期, `frame_id`) 做进程内存幂等去重，
+重复帧不再重复写 JSONL/截图（响应计数 `deduped_count`）；截图文件名也用该 uid。
+
 认证方式：使用后端 AuthMiddleware，Agent 需先登录获取 Bearer token。
 """
 
@@ -18,12 +22,15 @@ import base64
 import binascii
 import hashlib
 import logging
+import threading
+from collections import OrderedDict
 from typing import List, Optional, Any
 from datetime import datetime, timezone, timedelta
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
+from services import perception_store
 from services.perception_store import append_perception
 from services.preview_store import append_preview, save_image
 
@@ -44,6 +51,19 @@ _IMAGE_MAX_BYTES = 2 * 1024 * 1024      # 契约 §3.2：≤ 2 MiB
 _JPEG_MAGIC = b"\xff\xd8\xff"
 _FRAME_ID_MAX_LEN = 32                  # 契约 §1：frame_id 超长截 32 字符
 
+# ---- pc_preview 幂等去重（契约 2026-11-26 §2.1）----
+# 引擎重启后 frame_id 会从 f1 重新计数，上报队列失败还会整批重发，同一帧可能被
+# 写两次。这里按 (`_agent_id`, 事件日期, `payload.frame_id`) 做进程内存级去重：
+#   - 外层桶 = 事件日期（与 JSONL/截图的日期桶同源；date_str 缺失时用今天桶），
+#     内层 OrderedDict 键 = (agent_id, frame_id)；
+#   - 每个日期桶上限 PREVIEW_DEDUPE_MAX_PER_DAY（默认 20000），超限淘汰最旧；
+#   - 只在本进程内存，不落盘、不读历史 JSONL（跨重启重复由引擎侧全局唯一 uid
+#     从源头消除）；进程内加锁，避免并发上报同一帧时检查与登记之间被插队。
+PREVIEW_DEDUPE_MAX_PER_DAY = 20000
+_preview_dedupe_lock = threading.Lock()
+# {日期桶: OrderedDict[(agent_id, frame_id), None]}，插入序即时间序，从头部淘汰。
+_preview_dedupe: dict[str, OrderedDict] = {}
+
 
 # ============ Pydantic 模型 ============
 
@@ -62,7 +82,10 @@ class PcEventPayload(BaseModel):
     state: Optional[str] = None
     idle_seconds: Optional[int] = None
     # ---- pc_preview（契约 §2.2 / §3.2）----
+    # 契约 2026-11-26 §1.2：frame_id 改为全局唯一 uid（后端按它去重、截图也用它
+    # 命名），frame_local_id 保留引擎侧短号（如 f12）用于与桌面历史对照。
     frame_id: Optional[str] = None
+    frame_local_id: Optional[str] = None
     ts: Optional[str] = None
     url: Optional[str] = None
     trigger: Optional[str] = None
@@ -118,7 +141,7 @@ _PAYLOAD_FIELDS: dict[str, list[str]] = {
     # 字段。截图字段（契约 §2.2 / §3.2）只有 image_base64 例外——它在落盘前被
     # 摘掉，其余元数据字段与引擎的 image_skip 原因原样保留。
     "pc_preview": [
-        "frame_id", "ts", "process", "title", "url", "trigger",
+        "frame_id", "frame_local_id", "ts", "process", "title", "url", "trigger",
         "trigger_detail", "text_source", "text", "text_chars",
         "ocr_engine", "ocr_text", "ocr_ms", "ocr_skip", "elements",
         "change_ratio", "aligned", "deduped_hits", "width", "height",
@@ -167,6 +190,56 @@ def _event_date(t_iso: Optional[str]) -> Optional[str]:
         return None
 
 
+# ============ 预览幂等去重（契约 2026-11-26 §2.1）============
+
+
+def _preview_dedupe_date(date_str: Optional[str]) -> str:
+    """去重桶日期：与写盘日期桶同源（None 时同 append_preview 走「今天」）。"""
+    return date_str if date_str is not None else perception_store._today_str()
+
+
+def _claim_preview_frame(agent_id: str, frame_id: str,
+                         date_str: Optional[str]) -> bool:
+    """登记一帧；返回 True=首次见（调用方继续写盘），False=重复帧。
+
+    契约 §2.1：键为 (`_agent_id`, 事件日期, `payload.frame_id`)。日期是外层桶，
+    桶内键为 (agent_id, frame_id)；登记与淘汰在锁内完成，超限从最旧开始淘汰。
+    调用方必须先拿到 True 才写 JSONL 与截图（去重判定在两类写盘之前）。
+    """
+    bucket_key = _preview_dedupe_date(date_str)
+    key = (agent_id, frame_id)
+    with _preview_dedupe_lock:
+        bucket = _preview_dedupe.get(bucket_key)
+        if bucket is None:
+            bucket = OrderedDict()
+            _preview_dedupe[bucket_key] = bucket
+        if key in bucket:
+            return False
+        bucket[key] = None
+        while len(bucket) > PREVIEW_DEDUPE_MAX_PER_DAY:
+            bucket.popitem(last=False)
+        return True
+
+
+def _release_preview_frame(agent_id: str, frame_id: str,
+                           date_str: Optional[str]) -> None:
+    """撤销登记：仅在拿到 True 后写盘失败（或抛异常）时调用。
+
+    否则一次临时写盘失败会让该帧被永久当成「已写过」，重试反而被静默丢弃。
+    """
+    bucket_key = _preview_dedupe_date(date_str)
+    with _preview_dedupe_lock:
+        bucket = _preview_dedupe.get(bucket_key)
+        if bucket is not None:
+            bucket.pop((agent_id, frame_id), None)
+
+
+def _reset_preview_dedupe() -> None:
+    """清空进程内存去重表（仅供测试做用例隔离，生产无调用方）。"""
+    with _preview_dedupe_lock:
+        _preview_dedupe.clear()
+
+
 # ============ 预览截图处理（契约 §1 / §3.2）============
 
 
@@ -187,7 +260,13 @@ def _image_time_token(t_iso: Optional[str], payload_ts: Optional[str]) -> str:
 
 
 def _frame_id_token(frame_id: Optional[str]) -> str:
-    """`frame_id` → 文件名片段：只留 `[A-Za-z0-9_-]`，超长截 32 字符（契约 §1）。"""
+    """`payload.frame_id`（契约 2026-11-26 起为全局唯一 uid）→ 文件名片段。
+
+    路由侧先只留 `[A-Za-z0-9_-]` 并截 32 字符（`_FRAME_ID_MAX_LEN`，防路径穿越
+    与超长名）；随后 `save_image` 仍按现有规则清洗兜底（`[A-Za-z0-9._-]`、≤64
+    字符、重名追加 `-1`/`-2`）。uid 实际字符集为 `[a-z0-9-]`，故真实文件名
+    就是契约形状 `<HHMMSS>_<uid>.jpg`。
+    """
     cleaned = "".join(
         ch for ch in (frame_id or "")
         if ch.isascii() and (ch.isalnum() or ch in ("_", "-"))
@@ -241,6 +320,8 @@ def _persist_preview_image(payload: dict[str, Any], t_iso: Optional[str],
         logger.warning("PC 预览截图未落盘: %s", error)
         return False
 
+    # 契约 2026-11-26 §2.1：文件名用 payload.frame_id（已是全局唯一 uid），
+    # 不用 frame_local_id（短号跨重启会撞号）。清洗与重名 -1/-2 仍归 save_image。
     filename = (f"{_image_time_token(t_iso, payload.get('ts'))}"
                 f"_{_frame_id_token(payload.get('frame_id'))}.jpg")
     rel_path = save_image(date_str, filename, data)
@@ -276,19 +357,26 @@ async def sync_pc_data(data: PcSyncRequest, request: Request):
         带 `image_base64` 时先解码校验再写 daily/{date}/screenshots/，行内换成
         `image_file`/`image_bytes`/`image_quality`/`image_sha256`，失败改留
         `image_error`（契约 §3.2，事件照常写入；行内绝不出现 base64）；
+        契约 2026-11-26 §2.1：按 (`_agent_id`, 事件日期, `payload.frame_id`)
+        做进程内存幂等去重，重复帧不写 JSONL/截图，只计 `deduped_count`；
       - 其它类型：维持旧行为，写 daily/{date}/perception.jsonl。
 
-    响应：`count` 为总成功条数，`preview_count` 为其中预览条数，
-    `image_count` 为写入成功的截图数（恒出现，无图批次为 0）。
+    响应恒含 `success` / `count` / `total` / `preview_count` / `image_count` /
+    `deduped_count`：`count` 为实际写入总条数（不含被去重跳过的帧），
+    `preview_count` 为其中的预览条数，`image_count` 为写入成功的截图数，
+    `deduped_count` 为命中重复而被跳过（未落盘）的预览帧数；空批次全 0。
     """
     if not data.events:
         return {"success": True, "count": 0, "total": 0,
-                "preview_count": 0, "image_count": 0}
+                "preview_count": 0, "image_count": 0, "deduped_count": 0}
 
     success_count = 0
     preview_count = 0
     image_count = 0
+    deduped_count = 0
     for event in data.events:
+        date_str: Optional[str] = None
+        claimed_frame: Optional[str] = None
         try:
             # date_str 必须由原始 event.t_iso 推导，绝不能用 entry["t_iso"]
             # （后者缺失时已兜底为 now，会把迟到事件错标成今天）。
@@ -296,9 +384,21 @@ async def sync_pc_data(data: PcSyncRequest, request: Request):
             if event.type == _PREVIEW_EVENT_TYPE:
                 # 契约 §3.1 条目形状：type/t_iso/_source/_agent_id/_agent_name/
                 # payload（预览条目不含 t 字段，payload 原样保留文本与元数据）。
+                payload = _make_payload(event)
+                # 契约 2026-11-26 §2.1：幂等去重判定必须发生在写 JSONL 与写截图
+                # 之前；payload.frame_id 缺失（旧引擎）时不参与去重，照常写。
+                frame_id = payload.get("frame_id")
+                if not (isinstance(frame_id, str) and frame_id.strip()):
+                    frame_id = None
+                if frame_id is not None:
+                    if not _claim_preview_frame(data.agent_id, frame_id, date_str):
+                        deduped_count += 1
+                        logger.debug("PC 预览重复帧已跳过: agent=%s frame_id=%s",
+                                     data.agent_id, frame_id)
+                        continue
+                    claimed_frame = frame_id
                 # 截图（契约 §3.2）先落盘再写行：成功后 payload 换成路径与摘要，
                 # 失败留 image_error，image_base64 无论如何都不进 JSONL。
-                payload = _make_payload(event)
                 if _persist_preview_image(payload, event.t_iso, date_str):
                     image_count += 1
                 entry = {
@@ -312,6 +412,10 @@ async def sync_pc_data(data: PcSyncRequest, request: Request):
                 if append_preview(entry, date_str=date_str):
                     success_count += 1
                     preview_count += 1
+                elif claimed_frame is not None:
+                    # 行没有落盘：撤销登记，让上报队列的重试还能写成功
+                    _release_preview_frame(data.agent_id, claimed_frame, date_str)
+                    claimed_frame = None
             else:
                 entry = {
                     "type": event.type,
@@ -325,14 +429,19 @@ async def sync_pc_data(data: PcSyncRequest, request: Request):
                 if append_perception(entry, auto_type=False, date_str=date_str):
                     success_count += 1
         except Exception as e:
+            # 已登记但没写成功的帧要撤销登记，否则重试会被误判成重复而丢弃
+            if claimed_frame is not None:
+                _release_preview_frame(data.agent_id, claimed_frame, date_str)
+                claimed_frame = None
             logger.warning("写入 PC 感知事件失败: %s", e)
 
-    # 预览条数、截图数与总条数分开记录；不打印任何 payload 正文（预览文本可能
-    # 含用户内容）。
-    logger.info("PC 数据已接收: agent=%s(%s), 总数=%d, 成功=%d, 其中预览=%d, 截图=%d",
+    # 预览条数、截图数、去重数与总条数分开记录；不打印任何 payload 正文
+    # （预览文本可能含用户内容）。
+    logger.info("PC 数据已接收: agent=%s(%s), 总数=%d, 成功=%d, 其中预览=%d, "
+                "截图=%d, 去重=%d",
                 data.agent_id, data.agent_name or "", len(data.events),
-                success_count, preview_count, image_count)
+                success_count, preview_count, image_count, deduped_count)
 
     return {"success": True, "count": success_count,
             "total": len(data.events), "preview_count": preview_count,
-            "image_count": image_count}
+            "image_count": image_count, "deduped_count": deduped_count}
