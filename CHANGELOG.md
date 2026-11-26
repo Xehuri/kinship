@@ -10,6 +10,13 @@ Kinship / 知己文字品牌批（2026-10-24）：产品名、作者名与公开
 
 ### 新增
 
+- **预览帧 id 全局唯一 + 后端幂等去重（2026-11-26）**：用户发现 `daily/<date>/pc_preview.jsonl` 里 `frame_id` 会重复（引擎重启后从 f1 重新计数，实测 203 行里 `f1` 出现两次）；上报队列失败重发也会造成同一帧写两次。
+  - 引擎：帧记录新增全局唯一 `uid`（`<instance8>-<毫秒>-<序号>-<随机4位>`，instance 前缀取持久化 `instance_id` 前 8 位，缺失回退 `local`），`preview.history` / `preview.frame` 一并带 `uid`；上传载荷把 `frame_id` 改为该 uid，并保留原短号 `frame_local_id`。桌面 UI 仍用短号，语义未变。
+  - 后端：`pc_preview` 按 `(agent_id, 事件日期, payload.frame_id)` 做**内存级幂等去重**（按日分桶 `OrderedDict`，每桶上限 20000 逐出最旧，进程内加锁），重复事件不写 JSONL、不写截图；响应新增 `deduped_count`（恒出现，空批次为 0），`count` 仍为实际写入数。截图文件名改用 uid：`screenshots/<HHMMSS>_<uid>.jpg`。
+  - 说明：历史已写入的重复行无法回溯区分（旧 id 本身不唯一）；本次改动只保证此后新数据不重复。
+  - 验证：pc-sensor `pytest` **498 passed / 8 skipped**（+13，含「同秒重启靠随机位不撞号」）；后端 `test_pc_preview_dedupe.py` 等 **52 passed**（同帧两次/同批重复/带图重复只留一张/不同 agent/跨日期/缺 id/上限淘汰）、`pc|preview|perception` 子集 136 passed；桌面无 TS 改动（未跑 e2e 变更）。
+  - 提交：`31c6582`（引擎 uid）、`a84e809`（后端幂等去重与文件名），文档随本提交。
+
 - **预览截图上传与每日 `screenshots/` 目录（2026-11-26）**：用户要求「现有了 `daily/2026-11-26/audio` 目录，再增加一个截图上传保存的目录」——在文本上传之外增加截图，并落到与 `audio/` 同级的每日目录。
   - 引擎：新增 `upload_images_enabled`（bool，默认关闭，且必须 `upload_enabled` 才生效）与 `upload_image_quality`（`full` 1280 宽约 80–150 KB / `thumb` 800 宽约 40–70 KB，默认 full）。开启后 `pc_preview` 载荷在原有 21 字段上追加 `image_mime` / `image_quality` / `image_bytes` / `image_base64`（full 复用采集时编码的 JPEG，thumb 与帧缩略图逐字节一致）。三条跳过规则：图片 >1 MiB、上报队列待发 >100 条、单条事件 >2 MiB 时跳过并写 `image_skip` 中文原因；跳过不影响文本上传。
   - 后端：`services/preview_store.save_image()` 写入 `daily/<date>/screenshots/<HHMMSS>_<frame_id>.jpg`（文件名清洗、JPEG 魔数校验、≤2 MiB、`O_EXCL` 原子写、重名 `-1`/`-2`）；`POST /api/pc/sync` 解码保存后**从 JSONL 去掉 base64**，只留 `image_file` / `image_bytes` / `image_quality` / `image_sha256`（摘要由服务端按实际字节重算）；保存失败写 `image_error` 但事件照常落盘；响应恒含 `image_count`。
