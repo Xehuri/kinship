@@ -151,9 +151,14 @@ def test_tick_once_captures_on_pending_trigger(tmp_path):
 
 
 def test_tick_once_idle_fallback(tmp_path):
-    """没有任何触发时按空闲兜底间隔强制采一帧。"""
-    service = _service(tmp_path)
+    """没有任何触发时按空闲兜底间隔采一帧（画面需有明显变化才落帧）。"""
+    capturer = FakeCapturer(repeat=solid_image(WHITE))
+    service = _service(tmp_path, capturer=capturer)
     service.update_config({"interval_seconds": 5})
+    # 先落一帧建立画面基线，再换一张图模拟真实变化：屏不动时兜底会被闸门挡住
+    assert service.capture_once("app_switch", "建立基线") is True
+    capturer.repeat = solid_image(BLACK)
+    service._last_probe_at = time.monotonic()  # 跳过画面探针，只验证兜底这条路径
     service._last_capture_at = time.monotonic() - 10
     service._tick_once()
     frame = service.frames(5)["frames"][0]

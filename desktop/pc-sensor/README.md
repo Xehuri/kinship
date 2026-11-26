@@ -111,7 +111,8 @@ python pc_sensor_app.py --stdio --data-dir /tmp/pc-sensor-data
 预览数据**不写磁盘、默认不联网**：只保存在引擎进程内存，桌面端设置页「数据预览」
 分区展示；用户可以关闭总开关或单个数据源。可选的「上传到服务器」开关默认关闭，
 打开后只把每帧的**文本与元数据**送进现有 PC 上报队列；再单独打开「上传截图」
-（`upload_images_enabled`，默认关闭）才会随帧附带一帧 JPEG，见「可选上传」。
+（`upload_images_enabled`，默认关闭）才会随帧附带一帧 JPEG（事件模式下的空闲兜底帧
+不附图），见「可选上传」。
 
 ### 采集模型（借鉴 screenpipe 的取舍）
 
@@ -125,7 +126,7 @@ python pc_sensor_app.py --stdio --data-dir /tmp/pc-sensor-data
 | `clipboard` | 剪贴板新增内容 | 硬 |
 | `typing_pause` | 输入空闲后恢复（`GetLastInputInfo`） | 软（受最小间隔限制） |
 | `visual_change` | 每 3 秒 64×36 灰度探针超过阈值 | 软 |
-| `idle` | 无任何触发时按 `interval_seconds` 兜底 | 硬 |
+| `idle` | 无任何触发时按 `interval_seconds` 兜底；画面变化需超过 `min_change_ratio` 才落帧 | 硬 |
 | `manual` | 手动 / 接口 | 硬 |
 
 - **文本优先**：先读 UI Automation 可访问性树（应用名 / 窗口标题 / URL / 元素树）；
@@ -137,6 +138,11 @@ python pc_sensor_app.py --stdio --data-dir /tmp/pc-sensor-data
 - **同帧配对**：采集前后各取一次焦点窗口，不一致就丢弃文本并在帧上标 `aligned=false`。
 - **内容去重**：软触发的文本 hash 与上一帧相同则不写新帧，事件挂到上一帧（`deduped_hits` 累加）；
   硬检查点不去重，保证时间线有检查点。
+- **空闲兜底双闸**：事件模式下没有触发时的 `idle` 兜底帧，要求画面变化超过
+  `min_change_ratio`（默认 0.02；设 0 等于关掉这道闸），屏不动就不落帧；这类
+  兜底检查点帧也不附带截图（截图只跟窗口切换 / 焦点 / 画面变化等事件帧走，上传
+  载荷里写 `image_skip` 原因）。`capture_mode=interval` 的固定间隔采集不受这道
+  变化闸约束，定时帧不是兜底检查点，照常附图。
 - **省 CPU**：快速源 2 秒采样、探针 3 秒一次、OCR 最小间隔 8 秒 + 像素指纹缓存。
 
 | 数据源 | 实现 | 默认 |
@@ -282,6 +288,11 @@ ocr{engine,ms,lang,chars,truncated,text,detail} / ocr_skip`；帧不存在或已
 - `thumb` 的 base64 与帧上 `thumb` data URL 逗号后的部分**逐字节一致**（同一份 JPEG）；
   `full` 直接复用采集时编码的整图，不二次编码。
 
+事件模式下的空闲兜底检查点帧（`trigger=idle`、`trigger_detail=空闲兜底`）**不附图**：
+即使两个开关都开着也只投递文本与元数据，并写
+`payload.image_skip="空闲兜底帧不附截图"`；截图只跟窗口切换 / 焦点 / 画面变化等
+事件帧走。固定间隔模式（`capture_mode=interval`）的定时帧不是兜底检查点，照常附图。
+
 跳过规则（任一命中 → **不附图片**，改为写 `payload.image_skip="<中文原因>"`，
 其它字段与事件照常投递，按以下顺序求值）：
 
@@ -338,7 +349,7 @@ OCR 输入优先用「焦点窗口区域 + 原生分辨率」的图（拿不到�
 |------|------|------|
 | enabled | `true` | 是否启用本地预览采集（与上报开关无关） |
 | capture_mode | `event` | `event` 事件驱动 / `interval` 固定间隔（旧行为） |
-| interval_seconds | `60` | 事件模式=空闲兜底间隔；固定间隔模式=采集间隔，5–600 秒 |
+| interval_seconds | `60` | 事件模式=空闲兜底间隔（画面变化需超过 `min_change_ratio` 才落帧）；固定间隔模式=采集间隔，5–600 秒 |
 | min_interval_seconds | `3` | 软触发去抖，1–60 秒 |
 | min_change_ratio | `0.02` | 画面变化探针阈值（0–1） |
 | max_frames | `20` | 内存保留帧数（1–60）：既是环形缓冲容量，也是 `preview.history` 的 `capacity` 与界面「保留帧数」控件上限；超出后最旧的帧被淘汰，其 `preview.frame` 返回「预览帧不存在或已被淘汰」 |

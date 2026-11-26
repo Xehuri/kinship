@@ -17,6 +17,10 @@
   ``aligned=False``，避免把上一个窗口的文字配到新窗口的截图上。
 - **内容去重**：软触发的文本 hash 与上一帧相同时不写新帧，只把事件挂到上一帧
   （帧上 ``deduped_hits`` 累加），并为 30 秒级兜底帧保留时间线检查点。
+- **空闲兜底双闸**：事件模式下无触发时的空闲兜底帧，要求画面变化超过
+  ``min_change_ratio``（默认 0.02；设 0 等于关掉这道闸），屏不动就不落帧；
+  这类兜底检查点帧也不附带截图（截图只跟窗口切换 / 焦点 / 画面变化等事件帧走，
+  上传事件里写 ``image_skip`` 原因）；固定间隔模式的定时帧不是检查点，照常附图。
 - **省 CPU**：调度线程每 0.5 秒 tick；快速源每 2 秒采样；画面变化探针每 3 秒抓
   一帧做 64x36 灰度差异；OCR 有最小间隔与像素指纹缓存。
 
@@ -92,6 +96,9 @@ UPLOAD_IMAGE_EVENT_MAX_BYTES = 2 * 1024 * 1024
 IMAGE_SKIP_TOO_LARGE = "截图超过 1 MiB，本次跳过"
 IMAGE_SKIP_QUEUE_BACKLOG = "上报队列积压，本次跳过截图"
 IMAGE_SKIP_EVENT_TOO_LARGE = "事件体积超过 2 MiB，本次跳过截图"
+# 事件模式的空闲兜底检查点帧不附截图：截图只跟窗口切换 / 焦点 / 画面变化等事件帧走
+# （固定间隔模式的定时帧不是检查点，照常附图）
+IMAGE_SKIP_IDLE_FRAME = "空闲兜底帧不附截图"
 # UI Automation 文本少于该字符数视为"薄文本"，需要 OCR 兜底
 # （旧常量，保留作 ocr_min_chars 的默认值：0 = 不按字符数判断）
 MIN_UIA_CHARS = 0
@@ -959,13 +966,21 @@ class PreviewService:
             return
         probe_image = self._probe_visual(config, now)
         trigger = self._next_trigger(config, now)
-        if trigger is None and now - self._last_capture_at >= float(
+        # 兜底帧单独标出来：只有它要求画面变化（避免屏幕不动也按间隔落帧）
+        checkpoint = trigger is None and now - self._last_capture_at >= float(
             config.get("interval_seconds") or 60
-        ):
+        )
+        if checkpoint:
             trigger = ("idle", "空闲兜底")
         if trigger is None:
             return
-        self._capture_screen(config, trigger[0], trigger[1], image=probe_image)
+        self._capture_screen(
+            config,
+            trigger[0],
+            trigger[1],
+            image=probe_image,
+            require_change=checkpoint,
+        )
 
     def _sources(self, config: dict[str, Any]) -> dict[str, Any]:
         """读取配置里的数据源开关字典。"""
@@ -1158,8 +1173,17 @@ class PreviewService:
         trigger: str,
         detail: str = "",
         image: Any = None,
+        require_change: bool = False,
     ) -> str:
         """采集一帧：隐私门 -> 同帧配对 -> UIA/OCR -> 去重 -> 存内存。
+
+        ``require_change=True`` 时（只用于空闲兜底帧）在隐私门之后、读 UIA 之前
+        多一道画面变化闸：变化量低于 ``min_change_ratio`` 就跳过本次落帧。跳过时
+        只推进 ``_last_capture_at``（避免调度线程每 0.5 秒 tick 反复抓屏），
+        **不更新** ``_last_image``（变化量按「最后一帧已落盘的画面」累计，慢变化
+        最终仍会超过阈值落一帧）、**不更新** ``_last_text_hash``、**不清空**
+        ``_pending``（不吞掉被最小间隔挡住的软触发）。该标记同时透传给上传投递，
+        兜底检查点帧不附图（固定间隔模式的定时帧不受影响）。
 
         Returns:
             新帧 id；未保存新帧时返回空串，中文原因写入 ``_last_capture_error``。
@@ -1194,6 +1218,22 @@ class PreviewService:
         except Exception as e:  # noqa: BLE001 - 计算失败按变化处理
             logger.warning("计算画面变化失败，按变化处理: %s", e)
             ratio = 1.0
+        if require_change:
+            threshold = _clamp_float(
+                config.get("min_change_ratio"),
+                MIN_CHANGE_RATIO_MIN,
+                MIN_CHANGE_RATIO_MAX,
+                DEFAULT_MIN_CHANGE_RATIO,
+            )
+            if ratio < threshold:
+                # 只记触发计数 + 推进时间戳：_last_image / _last_text_hash / _pending
+                # 一律不动，保证变化量相对「最后一帧已落盘的画面」累计。
+                self._store.note_trigger(trigger)
+                self._last_capture_at = time.monotonic()
+                logger.info(
+                    "空闲兜底：画面变化 %.4f 低于阈值 %.4f，跳过落帧", ratio, threshold
+                )
+                return self._capture_failed("空闲兜底：画面没有明显变化，跳过本次落帧")
         after = self._foreground_info()
         aligned = True
         if before.get("hwnd") and after.get("hwnd"):
@@ -1273,7 +1313,7 @@ class PreviewService:
         self._notify_frame(frame_summary(frame))
         # 可选上传也只在成功存帧后投递（去重命中不产生新帧，不投递）；
         # full 质量直接复用采集时编码的整图 JPEG，thumb 质量用帧上的缩略图
-        self._publish_frame(frame, jpeg=full_jpeg)
+        self._publish_frame(frame, jpeg=full_jpeg, checkpoint=require_change)
         return frame_id
 
     # ---- 帧事件 ----
@@ -1364,21 +1404,32 @@ class PreviewService:
             return 0
         return _clamp_int(produced.get("pending"), 0, 2**31 - 1, 0)
 
-    def _publish_frame(self, frame: dict[str, Any], jpeg: Any = None) -> None:
+    def _publish_frame(
+        self,
+        frame: dict[str, Any],
+        jpeg: Any = None,
+        *,
+        checkpoint: bool = False,
+    ) -> None:
         """把新帧投递给上传回调（关闭时什么都不做）。
 
         只在成功存入新帧后调用（去重命中不产生新帧）。``jpeg`` 是采集时编码的
         整图 JPEG，供 ``upload_image_quality=full`` 直接复用（不再二次编码）；
         ``thumb`` 改用帧上的缩略图 data URL。是否附图由
         ``upload_enabled && upload_images_enabled`` 决定，跳过规则见
-        :func:`_attach_upload_image`。投递失败只记原因与日志，绝不写盘、
+        :func:`_attach_upload_image`。
+
+        ``checkpoint`` 表示本帧是**事件模式的空闲兜底检查点帧**（``_tick_once``
+        把 ``require_change`` 透传过来）：这类帧即使两个开关都开着也不附图，只在
+        载荷写 ``image_skip`` 原因；固定间隔模式（``capture_mode=interval``）的
+        定时帧不是 checkpoint，照常附图。投递失败只记原因与日志，绝不写盘、
         绝不发起任何网络请求、也不影响存帧与帧事件。
         """
         with self._lock:
             enabled = bool(self._config.get("upload_enabled"))
-            images_enabled = enabled and bool(
-                self._config.get("upload_images_enabled")
-            )
+            images_on = enabled and bool(self._config.get("upload_images_enabled"))
+            excluded = images_on and checkpoint
+            images_enabled = images_on and not excluded
             quality = _image_quality(self._config.get("upload_image_quality"))
             sink = self._upload_sink
         if not enabled or not callable(sink):
@@ -1391,6 +1442,8 @@ class PreviewService:
             image_quality=quality,
             pending=self._upload_pending() if images_enabled else 0,
         )
+        if excluded and isinstance(event.get("payload"), dict):
+            event["payload"]["image_skip"] = IMAGE_SKIP_IDLE_FRAME
         payload = event.get("payload")
         has_image = isinstance(payload, dict) and bool(payload.get("image_base64"))
         try:
