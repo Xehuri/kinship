@@ -302,6 +302,41 @@ describe('preview IPC input normalizers', () => {
     ).toEqual({ uploadEnabled: true, ocrMinChars: 0, ocrMinLines: 7 })
   })
 
+  it('whitelists the screenshot upload keys (boolean + quality enum)', () => {
+    expect(normalizePreviewPatch({ uploadImagesEnabled: true })).toEqual({
+      uploadImagesEnabled: true,
+    })
+    expect(normalizePreviewPatch({ uploadImagesEnabled: false })).toEqual({
+      uploadImagesEnabled: false,
+    })
+    // 开关只接受布尔值：字符串 / 数字 / null 一律丢弃。
+    expect(normalizePreviewPatch({ uploadImagesEnabled: 'true' })).toEqual({})
+    expect(normalizePreviewPatch({ uploadImagesEnabled: 1 })).toEqual({})
+    expect(normalizePreviewPatch({ uploadImagesEnabled: null })).toEqual({})
+
+    // 质量只接受 full / thumb（大小写敏感），非法值丢弃。
+    expect(normalizePreviewPatch({ uploadImageQuality: 'full' })).toEqual({
+      uploadImageQuality: 'full',
+    })
+    expect(normalizePreviewPatch({ uploadImageQuality: 'thumb' })).toEqual({
+      uploadImageQuality: 'thumb',
+    })
+    expect(normalizePreviewPatch({ uploadImageQuality: 'original' })).toEqual({})
+    expect(normalizePreviewPatch({ uploadImageQuality: 'FULL' })).toEqual({})
+    expect(normalizePreviewPatch({ uploadImageQuality: 1 })).toEqual({})
+    expect(normalizePreviewPatch({ uploadImageQuality: null })).toEqual({})
+
+    // 与 uploadEnabled 组合时互不影响；白名单外的键仍丢弃。
+    expect(
+      normalizePreviewPatch({
+        uploadEnabled: true,
+        uploadImagesEnabled: true,
+        uploadImageQuality: 'thumb',
+        unknown: true,
+      }),
+    ).toEqual({ uploadEnabled: true, uploadImagesEnabled: true, uploadImageQuality: 'thumb' })
+  })
+
   it('whitelists the four OCR trigger keys and clamps the numbers', () => {
     expect(
       normalizePreviewPatch({

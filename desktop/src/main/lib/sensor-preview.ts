@@ -29,6 +29,7 @@ import type {
   PreviewUiaNode,
   PreviewUiaSnapshot,
   PreviewUiaStatus,
+  PreviewUploadImageQuality,
   PreviewUploadStatus,
   PreviewWindowEntry,
   PreviewWindows,
@@ -170,6 +171,10 @@ function mapOcrTrigger(value: unknown): PreviewOcrTriggerConfig | undefined {
  */
 function mapUploadStatus(value: unknown): PreviewUploadStatus | undefined {
   if (!isRecord(value)) return undefined
+  // 配置回显（契约 §4）：旧引擎没有这两条配置字段，缺失时不设置（渲染层回落到本地默认）。
+  const imagesEnabled =
+    typeof value['images_enabled'] === 'boolean' ? value['images_enabled'] : undefined
+  const imageQuality = readUploadImageQuality(value['image_quality'])
   return {
     enabled: readBoolean(value['enabled']),
     enqueued: readNumber(value['enqueued']),
@@ -177,7 +182,21 @@ function mapUploadStatus(value: unknown): PreviewUploadStatus | undefined {
     lastEnqueueAt: readString(value['last_enqueue_at']),
     lastUploadAt: readString(value['last_upload_at']),
     lastError: readString(value['last_error']),
+    // 截图上传统计（契约 §2.3）：旧引擎缺字段按 0 / 空串兜底。
+    imagesEnqueued: readNumber(value['images_enqueued']),
+    lastImageAt: readString(value['last_image_at']),
+    ...(imagesEnabled !== undefined ? { uploadImagesEnabled: imagesEnabled } : {}),
+    ...(imageQuality !== undefined ? { uploadImageQuality: imageQuality } : {}),
   }
+}
+
+/**
+ * `status.upload.image_quality` 回显：`thumb` 原样，其余任何已给出的取值都归默认档
+ * `full`（契约 §2.1：非法值回退默认）；字段缺失返回 undefined（不设置，旧引擎安全）。
+ */
+function readUploadImageQuality(value: unknown): PreviewUploadImageQuality | undefined {
+  if (value === undefined) return undefined
+  return value === 'thumb' ? 'thumb' : 'full'
 }
 
 function mapUiaLast(value: unknown): PreviewUiaLast | undefined {
@@ -596,6 +615,12 @@ export function toPreviewConfigPatch(patch: PreviewConfigPatch): Record<string, 
   }
   if (patch.uploadEnabled !== undefined) {
     result['upload_enabled'] = patch.uploadEnabled
+  }
+  if (patch.uploadImagesEnabled !== undefined) {
+    result['upload_images_enabled'] = patch.uploadImagesEnabled
+  }
+  if (patch.uploadImageQuality !== undefined) {
+    result['upload_image_quality'] = patch.uploadImageQuality
   }
   if (patch.privacySkipProcesses !== undefined) {
     // 契约 §1 的配置结构是 `privacy.skip_processes`，这里按同一层级下发。

@@ -480,6 +480,10 @@ describe('sensor-preview mapping', () => {
         last_enqueue_at: '2026-11-25T11:26:21+08:00',
         last_upload_at: '2026-11-25T11:26:00+08:00',
         last_error: '',
+        images_enqueued: 3,
+        last_image_at: '2026-11-25T11:26:10+08:00',
+        images_enabled: true,
+        image_quality: 'thumb',
       },
     })
     expect(status.upload).toEqual({
@@ -489,11 +493,23 @@ describe('sensor-preview mapping', () => {
       lastEnqueueAt: '2026-11-25T11:26:21+08:00',
       lastUploadAt: '2026-11-25T11:26:00+08:00',
       lastError: '',
+      imagesEnqueued: 3,
+      lastImageAt: '2026-11-25T11:26:10+08:00',
+      uploadImagesEnabled: true,
+      uploadImageQuality: 'thumb',
     })
 
     // 字段缺失或类型不对：给安全默认（false / 0 / 空串），不得抛。
     expect(
-      mapPreviewStatus({ upload: { enabled: 'yes', enqueued: 'many', pending: null } }).upload,
+      mapPreviewStatus({
+        upload: {
+          enabled: 'yes',
+          enqueued: 'many',
+          pending: null,
+          images_enqueued: 'many',
+          last_image_at: 5,
+        },
+      }).upload,
     ).toEqual({
       enabled: false,
       enqueued: 0,
@@ -501,7 +517,72 @@ describe('sensor-preview mapping', () => {
       lastEnqueueAt: '',
       lastUploadAt: '',
       lastError: '',
+      imagesEnqueued: 0,
+      lastImageAt: '',
     })
+  })
+
+  it('maps the upload config echo and keeps legacy engines capability-safe', () => {
+    // 旧引擎没有 images_enabled / image_quality：可选字段不设置（渲染层回落到本地默认）。
+    const legacy = mapPreviewStatus({ upload: { enabled: true } }).upload
+    expect(legacy?.uploadImagesEnabled).toBeUndefined()
+    expect(legacy?.uploadImageQuality).toBeUndefined()
+
+    // 正常回显：开关布尔原样，质量只认 thumb，其余已给出的取值一律归默认 full。
+    const echoed = mapPreviewStatus({
+      upload: { images_enabled: false, image_quality: 'full' },
+    }).upload
+    expect(echoed?.uploadImagesEnabled).toBe(false)
+    expect(echoed?.uploadImageQuality).toBe('full')
+    expect(
+      mapPreviewStatus({ upload: { image_quality: 'thumb' } }).upload?.uploadImageQuality,
+    ).toBe('thumb')
+
+    // 非法质量（拼写不符 / 大小写不符 / 非字符串）归默认 full（契约 §2.1）。
+    expect(
+      mapPreviewStatus({ upload: { image_quality: 'original' } }).upload?.uploadImageQuality,
+    ).toBe('full')
+    expect(
+      mapPreviewStatus({ upload: { image_quality: 'THUMB' } }).upload?.uploadImageQuality,
+    ).toBe('full')
+    expect(mapPreviewStatus({ upload: { image_quality: 42 } }).upload?.uploadImageQuality).toBe(
+      'full',
+    )
+
+    // images_enabled 只接受布尔：非布尔不设置，坏引擎不会被误判成支持截图上传。
+    expect(
+      mapPreviewStatus({ upload: { images_enabled: 'yes' } }).upload?.uploadImagesEnabled,
+    ).toBeUndefined()
+  })
+
+  it('maps uploadImagesEnabled / uploadImageQuality to the engine patch keys', () => {
+    expect(toPreviewConfigPatch({ uploadImagesEnabled: true })).toEqual({
+      upload_images_enabled: true,
+    })
+    expect(toPreviewConfigPatch({ uploadImagesEnabled: false })).toEqual({
+      upload_images_enabled: false,
+    })
+    expect(toPreviewConfigPatch({ uploadImageQuality: 'full' })).toEqual({
+      upload_image_quality: 'full',
+    })
+    expect(toPreviewConfigPatch({ uploadImageQuality: 'thumb' })).toEqual({
+      upload_image_quality: 'thumb',
+    })
+    // 与文本上传开关同时下发时键顺序无关、互不覆盖。
+    expect(
+      toPreviewConfigPatch({
+        uploadEnabled: true,
+        uploadImagesEnabled: true,
+        uploadImageQuality: 'thumb',
+      }),
+    ).toEqual({
+      upload_enabled: true,
+      upload_images_enabled: true,
+      upload_image_quality: 'thumb',
+    })
+    expect(
+      toPreviewConfigPatch({ uploadImagesEnabled: undefined, uploadImageQuality: undefined }),
+    ).toEqual({})
   })
 
   it('maps uploadEnabled to the engine upload_enabled patch key', () => {

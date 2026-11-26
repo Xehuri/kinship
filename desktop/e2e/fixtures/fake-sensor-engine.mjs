@@ -64,6 +64,11 @@ let previewUploadPending = 0
 let previewUploadLastEnqueueAt = ''
 let previewUploadLastUploadAt = ''
 let previewUploadLastError = ''
+// 截图上传（契约 §2.1/§2.3）：默认关闭、质量默认 full；两开关都开才累计截图上传统计。
+let previewUploadImagesEnabled = false
+let previewUploadImageQuality = 'full'
+let previewUploadImagesEnqueued = 0
+let previewUploadLastImageAt = ''
 let buffer = ''
 
 function ensureStateDir() {
@@ -93,6 +98,8 @@ function writeState() {
           ocr_min_lines: previewOcrMinLines,
           ocr_force_processes: [...previewOcrForceProcesses],
           upload_enabled: previewUploadEnabled,
+          upload_images_enabled: previewUploadImagesEnabled,
+          upload_image_quality: previewUploadImageQuality,
           sources: previewSources,
         },
       }),
@@ -174,7 +181,7 @@ function previewStatus() {
     max_frames: previewMaxFrames,
     platform: process.platform,
     privacy:
-      '所有预览数据默认只保存在本机内存；可在设置里开启上传，开启后只上传文本与元数据（时间、触发、应用/窗口/网址、结构化文本、OCR 文本、字数、来源），不上传截图或缩略图。',
+      '所有预览数据默认只保存在本机内存；可在设置里开启上传，开启后只上传文本与元数据（时间、触发、应用/窗口/网址、结构化文本、OCR 文本、字数、来源），默认不上传截图或缩略图；如需随帧上传截图，必须再单独开启「上传截图」（默认关闭）。',
     sources: {
       screen: { enabled: previewSources.screen, available: true, engine: 'mss', detail: '' },
       ocr: {
@@ -270,6 +277,12 @@ function previewStatus() {
       last_enqueue_at: previewUploadLastEnqueueAt,
       last_upload_at: previewUploadLastUploadAt,
       last_error: previewUploadLastError,
+      // 截图上传（契约 §2.3）：附带了图片且投递成功的事件数 / 最近一次带图投递时间。
+      images_enqueued: previewUploadImagesEnqueued,
+      last_image_at: previewUploadLastImageAt,
+      // 配置回显（契约 §4）：渲染层据此回填「上传截图」开关与质量下拉。
+      images_enabled: previewUploadImagesEnabled,
+      image_quality: previewUploadImageQuality,
     },
     last_frame_at: '2026-11-18T12:30:00+08:00',
   }
@@ -397,6 +410,8 @@ function timestampNow() {
  * 可选上传模拟（契约 §2.4）：开启后每成功存一帧投递一次。
  * pending 在 0-2 之间循环（每 3 帧凑满一批即视为发送成功并清空最近错误）；
  * 关闭后不再投递，也不清空既有统计（用户仍能看到关闭前的数字）。
+ * 截图上传（契约 §2.1/§2.3）只在 upload_enabled 与 upload_images_enabled 都开启时计数；
+ * 关掉截图开关后不再增加，但保留既有统计。
  */
 function recordUploadEnqueue(frame) {
   if (!previewUploadEnabled) return
@@ -407,6 +422,10 @@ function recordUploadEnqueue(frame) {
   if (previewUploadPending === 0) {
     previewUploadLastUploadAt = at
     previewUploadLastError = ''
+  }
+  if (previewUploadImagesEnabled) {
+    previewUploadImagesEnqueued += 1
+    previewUploadLastImageAt = at
   }
 }
 
@@ -594,6 +613,13 @@ function handlePreviewConfigSet(id, params) {
     }
     if (typeof patch.upload_enabled === 'boolean') {
       previewUploadEnabled = patch.upload_enabled
+    }
+    // 截图上传配置（契约 §2.1）：布尔原样合并；质量只接受 full / thumb（非法值回退默认）。
+    if (typeof patch.upload_images_enabled === 'boolean') {
+      previewUploadImagesEnabled = patch.upload_images_enabled
+    }
+    if (patch.upload_image_quality === 'full' || patch.upload_image_quality === 'thumb') {
+      previewUploadImageQuality = patch.upload_image_quality
     }
     if (Array.isArray(patch.ocr_force_processes)) {
       // 与引擎归一化一致：trim、去空、小写去重、最多 20 项。

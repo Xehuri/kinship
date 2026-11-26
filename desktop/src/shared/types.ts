@@ -200,6 +200,9 @@ export type PreviewElementRect = readonly [number, number, number, number]
 /** OCR 触发策略：auto 按条件判断；always 每帧都跑（仍受引擎可用性与限流约束）。 */
 export type PreviewOcrTriggerMode = 'auto' | 'always'
 
+/** 截图上传质量：full 为采集时的全图 JPEG（1280 宽），thumb 为帧上已有的缩略图。 */
+export type PreviewUploadImageQuality = 'full' | 'thumb'
+
 /** OCR 触发条件（status.ocr.trigger）；旧引擎缺失该组。 */
 export interface PreviewOcrTriggerConfig {
   readonly mode: PreviewOcrTriggerMode
@@ -256,6 +259,14 @@ export interface PreviewUploadStatus {
   readonly lastUploadAt: string
   /** 最近一次投递/发送失败原因；成功发送后清空。 */
   readonly lastError: string
+  /** 附带截图并投递成功的事件数；旧引擎缺字段按 0。 */
+  readonly imagesEnqueued: number
+  /** 最近一次带图投递时间（ISO）；从未带图投递为空串。 */
+  readonly lastImageAt: string
+  /** 引擎当前截图上传开关（`status.upload.images_enabled` 回显）；旧引擎缺字段时不设置。 */
+  readonly uploadImagesEnabled?: boolean
+  /** 引擎当前截图质量（`status.upload.image_quality` 回显）；非法值归 full，缺字段时不设置。 */
+  readonly uploadImageQuality?: PreviewUploadImageQuality
 }
 
 /** status.uia.last：最近一次 UIA 探测结果。 */
@@ -548,6 +559,10 @@ export interface PreviewConfigPatch {
   ocrForceProcesses?: readonly string[]
   /** 是否把预览文本与元数据上传到服务端（默认关闭）；对应引擎 `upload_enabled`。 */
   uploadEnabled?: boolean
+  /** 是否随上传一起发送截图（默认关闭，仅 `uploadEnabled=true` 时生效）；对应引擎 `upload_images_enabled`。 */
+  uploadImagesEnabled?: boolean
+  /** 截图质量：full（全图）或 thumb（缩略图）；对应引擎 `upload_image_quality`。 */
+  uploadImageQuality?: PreviewUploadImageQuality
   /** 命中即跳过整帧的进程名列表（隐私门）。 */
   privacySkipProcesses?: string[]
   sources?: Partial<Record<PreviewSourceKey, boolean>>

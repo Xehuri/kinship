@@ -13,6 +13,7 @@ import type {
   PreviewOcrTriggerMode,
   PreviewSourceKey,
   PreviewUiaTestOptions,
+  PreviewUploadImageQuality,
   SensorConfigPatch,
   TransportConfig,
   TransportMode,
@@ -441,7 +442,8 @@ export function normalizeSensorPatch(value: unknown): SensorConfigPatch {
 
 // 预览配置只接受契约字段：enabled、intervalSeconds、minIntervalSeconds、captureMode、
 // maxFrames、ocrEngine、ocrLang、ocrScale、ocrTriggerMode、ocrMinChars、ocrMinLines、
-// ocrForceProcesses、uploadEnabled、privacySkipProcesses、sources；其余键一律丢弃。
+// ocrForceProcesses、uploadEnabled、uploadImagesEnabled、uploadImageQuality、
+// privacySkipProcesses、sources；其余键一律丢弃。
 const PREVIEW_SOURCE_KEYS: readonly PreviewSourceKey[] = [
   'screen',
   'ocr',
@@ -466,6 +468,9 @@ const PREVIEW_OCR_TRIGGER_MODES: ReadonlySet<string> = new Set<PreviewOcrTrigger
   'auto',
   'always',
 ])
+// 截图上传质量（契约 §2.1：full / thumb）；非法值丢弃，不下发未知取值。
+const PREVIEW_UPLOAD_IMAGE_QUALITIES: ReadonlySet<string> =
+  new Set<PreviewUploadImageQuality>(['full', 'thumb'])
 const MIN_PREVIEW_INTERVAL_SECONDS = 1
 const MAX_PREVIEW_INTERVAL_SECONDS = 3600
 // 软触发去抖窗口（契约 v2：1..60 秒）
@@ -516,6 +521,20 @@ export function normalizePreviewPatch(value: unknown): PreviewConfigPatch {
 
   // 可选上传开关（默认关闭）：只接受布尔值，其它类型一律丢弃。
   if (typeof value.uploadEnabled === 'boolean') patch.uploadEnabled = value.uploadEnabled
+
+  // 截图上传开关（默认关闭，仅 uploadEnabled=true 时生效）：同样只接受布尔值。
+  if (typeof value.uploadImagesEnabled === 'boolean') {
+    patch.uploadImagesEnabled = value.uploadImagesEnabled
+  }
+
+  // 截图质量枚举：只接受 full / thumb，非法值丢弃（由引擎回退默认 full）。
+  const uploadImageQuality = value.uploadImageQuality
+  if (
+    typeof uploadImageQuality === 'string' &&
+    PREVIEW_UPLOAD_IMAGE_QUALITIES.has(uploadImageQuality)
+  ) {
+    patch.uploadImageQuality = uploadImageQuality as PreviewUploadImageQuality
+  }
 
   const interval = value.intervalSeconds
   if (typeof interval === 'number' && Number.isFinite(interval)) {
