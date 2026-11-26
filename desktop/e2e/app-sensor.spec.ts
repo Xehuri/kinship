@@ -686,6 +686,58 @@ test('settings render the data preview section with history, detail and UIA targ
       `document.querySelector('[data-test="preview-upload-status"]')?.textContent ?? ''`,
     )
     expect(uploadStatusOn).toContain('队列')
+
+    // 上传截图：默认关闭（质量下拉禁用）→ 打开并选缩略图 → 状态行出现截图计数
+    await settings.waitForSelector('[data-test="preview-upload-images"]', 10_000)
+    const qualityDisabledWhenOff = await settings.evaluate(
+      `(() => {
+        const element = document.querySelector('[data-test="preview-upload-image-quality"]')
+        return element instanceof HTMLSelectElement ? element.disabled : null
+      })()`,
+    )
+    expect(qualityDisabledWhenOff).toBe(true)
+    await settings.click('[data-test="preview-upload-images"]')
+    await expect
+      .poll(
+        async () =>
+          readPreviewPatches(sensor.requests as readonly SensorRpcRequest[]).some(
+            (patch) => patch['upload_images_enabled'] === true,
+          ),
+        { timeout: 15_000 },
+      )
+      .toBe(true)
+    await expect
+      .poll(
+        async () =>
+          settings.evaluate(
+            `(() => {
+              const element = document.querySelector('[data-test="preview-upload-image-quality"]')
+              return element instanceof HTMLSelectElement && !element.disabled
+            })()`,
+          ),
+        { timeout: 15_000 },
+      )
+      .toBe(true)
+    await settings.select('[data-test="preview-upload-image-quality"]', 'thumb')
+    await expect
+      .poll(
+        async () =>
+          readPreviewPatches(sensor.requests as readonly SensorRpcRequest[]).some(
+            (patch) => patch['upload_image_quality'] === 'thumb',
+          ),
+        { timeout: 15_000 },
+      )
+      .toBe(true)
+    await expect
+      .poll(
+        async () =>
+          settings.evaluate(
+            `document.querySelector('[data-test="preview-upload-status"]')?.textContent ?? ''`,
+          ),
+        { timeout: 25_000 },
+      )
+      .toMatch(/截图 [1-9]\d* 张/)
+
     await settings.evaluate(
       `document.querySelector('[data-test="preview-upload-enabled"]')?.scrollIntoView({ block: 'center', behavior: 'instant' })`,
     )
