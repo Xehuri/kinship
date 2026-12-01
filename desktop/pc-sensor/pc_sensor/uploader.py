@@ -32,6 +32,9 @@ AUTH_ERROR_UNREACHABLE = "无法连接服务器"
 AUTH_ERROR_SERVER_RESPONSE = "登录失败：服务器响应异常"
 AUTH_ERROR_TOKEN_REJECTED = "后端 Token 已被拒绝"
 
+# 客户端状态快照上报端点（契约 docs/dev/api-sources-status.md 端点一）
+CLIENT_STATE_PATH = "/api/clients/state"
+
 
 class Uploader:
     """数据上传器
@@ -385,6 +388,75 @@ class Uploader:
             return False
         except Exception as e:  # noqa: BLE001 - 未知异常按可重试处理，由队列上限兜底
             logger.warning("上报异常（稍后重试）: %s", e)
+            return False
+
+    # ---- 客户端状态上报（契约端点一） ----
+
+    def report_client_state(self, snapshot: dict) -> bool:
+        """上报本机客户端状态快照（``POST /api/clients/state``）。
+
+        与事件上报完全解耦：不进入 ``_buffer``、不影响待发队列，失败也不会
+        阻塞或丢弃感知事件。
+
+        Returns:
+            True 表示本次已处理完毕（HTTP 200，或服务端明确拒绝的其它 4xx：
+            请求/数据问题重试无意义，按「毒丸」处理避免每轮重复上报）；
+            False 表示可恢复失败（网络、5xx、无 token、未配置目标），下轮重试。
+        """
+        if not isinstance(snapshot, dict) or not snapshot:
+            return False
+        if not self.destination_configured:
+            logger.debug("未配置上报服务器地址，跳过客户端状态上报")
+            return False
+
+        self._ensure_token()
+        if not self._token:
+            logger.debug("无有效 token，跳过本次客户端状态上报")
+            return False
+
+        try:
+            payload = json.dumps(snapshot, ensure_ascii=False).encode("utf-8")
+            url = urljoin(self._base_url(), CLIENT_STATE_PATH)
+            req = Request(
+                url,
+                data=payload,
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {self._token}",
+                },
+                method="POST",
+            )
+
+            with urlopen(req, timeout=10, context=self._ssl_ctx) as resp:
+                if resp.status == 200:
+                    logger.debug("已上报客户端状态快照")
+                    return True
+                logger.warning("客户端状态上报失败: HTTP %d", resp.status)
+                return False
+
+        except HTTPError as e:
+            if e.code == 401:
+                # 与 _send_batch_once 保持一致：作废 Token，绝不写入日志
+                self._token = None
+                self._token_expiry = 0
+                self._auth_error = AUTH_ERROR_TOKEN_REJECTED
+                if self._auth_token:
+                    self._auth_token_rejected = True
+                logger.warning(
+                    "客户端状态上报鉴权失败（HTTP 401），Token 已作废，等待重新认证"
+                )
+                return False
+            if 400 <= e.code < 500:
+                # 其余 4xx 多为请求/数据本身问题，按已处理返回 True，避免毒丸
+                logger.warning("客户端状态上报被拒（HTTP %d），本轮不再重试", e.code)
+                return True
+            logger.debug("客户端状态上报失败（HTTP %d，可重试）: %s", e.code, e)
+            return False
+        except URLError as e:
+            logger.debug("客户端状态上报失败（网络可恢复，下轮重试）: %s", e)
+            return False
+        except Exception as e:  # noqa: BLE001 - 状态上报异常绝不影响采集
+            logger.warning("客户端状态上报异常（下轮重试）: %s", e)
             return False
 
     # ---- 数据拉取 ----

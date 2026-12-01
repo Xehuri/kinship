@@ -169,11 +169,63 @@ config = load_config()
 _pc_sensor_manager: SensorManager | None = None
 
 
+def _preview_status_snapshot() -> dict[str, Any] | None:
+    """本地预览状态快照（供采集管理器周期上报客户端状态）。"""
+    service = _preview_service
+    if service is None:
+        return None
+    try:
+        return service.status()
+    except Exception as e:  # noqa: BLE001 - 状态读取失败只降级该快照
+        logger.warning("读取本地预览状态失败（客户端状态上报降级）: %s", e)
+        return None
+
+
+def _preview_config_snapshot() -> dict[str, Any] | None:
+    """本地预览配置快照（只读副本；预览服务未创建时返回 None）。"""
+    service = _preview_service
+    if service is None:
+        return None
+    try:
+        config = getattr(service, "config", None)
+        if callable(config):  # 兼容把 config 暴露为方法的实现
+            config = config()
+        return config if isinstance(config, dict) else None
+    except Exception as e:  # noqa: BLE001 - 配置读取失败只降级该快照
+        logger.warning("读取本地预览配置失败（客户端状态上报降级）: %s", e)
+        return None
+
+
+def _bind_preview_state_providers() -> None:
+    """把预览状态/配置提供方注入采集管理器（客户端状态上报用）。
+
+    管理器或预览服务尚未创建时静默跳过；两边谁先创建都会再调一次本函数，
+    因此不依赖初始化顺序。
+    """
+    manager = _pc_sensor_manager
+    if manager is None:
+        return
+    for setter_name, provider in (
+        ("set_preview_status_provider", _preview_status_snapshot),
+        ("set_preview_config_provider", _preview_config_snapshot),
+    ):
+        setter = getattr(manager, setter_name, None)
+        if callable(setter):
+            try:
+                setter(provider)
+            except Exception as e:  # noqa: BLE001 - 注入失败只影响状态上报
+                logger.warning("注入预览状态提供方失败（%s）: %s", setter_name, e)
+
+
 def get_manager() -> SensorManager:
     """获取 SensorManager 单例（首次调用时创建）。"""
     global _pc_sensor_manager
     if _pc_sensor_manager is None:
-        _pc_sensor_manager = SensorManager(config_path=PC_SENSOR_CONFIG_PATH)
+        _pc_sensor_manager = SensorManager(
+            config_path=PC_SENSOR_CONFIG_PATH,
+            version=VERSION,
+        )
+        _bind_preview_state_providers()
     return _pc_sensor_manager
 
 
@@ -462,6 +514,8 @@ def get_preview_service() -> Any:
         )
         service.set_upload_status_provider(_preview_upload_status)
         _preview_service = service
+        # 采集管理器已存在时补注入预览状态/配置提供方（客户端状态上报）
+        _bind_preview_state_providers()
     return _preview_service
 
 

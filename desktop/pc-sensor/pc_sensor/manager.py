@@ -13,17 +13,21 @@ import json
 import logging
 import threading
 from datetime import datetime, timezone, timedelta
-from typing import Optional, Any
+from typing import Optional, Any, Callable
 
 from .window_tracker import WindowTracker, get_foreground_window, WindowInfo
 from .idle_tracker import IdleTracker, get_idle_seconds, is_screen_locked
 from .uploader import Uploader
+from .client_state import build_snapshot
 from .transport import CandidateError, EndpointCandidate, TransportSelector, normalize_candidates
 from . import secret_store
 
 logger = logging.getLogger("pc_sensor.manager")
 
 CST = timezone(timedelta(hours=8))
+
+# 客户端状态上报间隔（秒）：契约要求 PC 每 60 秒上报一次开关/规则/配置快照
+CLIENT_STATE_REPORT_INTERVAL = 60.0
 
 # PC-M6：锁屏检测依赖全进程扫描（psutil + tasklist），频率过高会持续占用 CPU。
 # 空闲检测走廉价的 GetLastInputInfo，仍按 2s 轮询；全进程扫描降频到 30s。
@@ -166,15 +170,24 @@ class SensorManager:
     - 通过 Uploader 将数据上报到后端
     """
 
-    def __init__(self, config_path: str = ""):
+    def __init__(self, config_path: str = "", version: str = ""):
         """
         Args:
             config_path: pc_sensor_config.json 路径
+            version: 引擎版本号（组合根传入 ``pc_sensor_app.VERSION``），用于
+                客户端状态上报的 ``app_version``；缺省为空串（契约允许）。
         """
         self.config_path = config_path
+        # 客户端状态上报的引擎版本（只读）
+        self._version = str(version or "")
         # 可选上传（预览文本与元数据）的统计：只在状态里回显，不存正文
         self._preview_last_upload_at = ""
         self._preview_last_error = ""
+        # 本地预览状态/配置提供方（组合根注入）；未注入时快照按「未上报」降级
+        self._preview_status_provider: Optional[Callable[[], Any]] = None
+        self._preview_config_provider: Optional[Callable[[], Any]] = None
+        # 上一次客户端状态上报的 time.monotonic 时刻；None = 尚未上报（首轮立即报）
+        self._last_client_state_report: Optional[float] = None
         # PC-M7：配置与内存密码分开保存，密码绝不进入 _cfg
         self._cfg, self._password = _ensure_config(config_path)
         # 设备身份兜底：agent_id 保证非空；agent_name 缺省时取 Windows 计算机名
@@ -397,6 +410,8 @@ class SensorManager:
                 return
 
             self._running = True
+            # 每次启动后首轮主循环立即补报一次客户端状态（服务端尽快看到在线）
+            self._last_client_state_report = None
 
             if self._cfg.get("window_enabled", True):
                 self.window_tracker.start()
@@ -507,6 +522,97 @@ class SensorManager:
         else:
             self._preview_last_error = "预览数据上报失败，等待重试"
 
+    # ---- 客户端状态上报（契约端点一：POST /api/clients/state） ----
+
+    def set_preview_status_provider(
+        self, provider: Optional[Callable[[], Any]]
+    ) -> None:
+        """注入本地预览状态提供方（组合根传 ``PreviewService.status``）。
+
+        传 None 清除；未注入时状态快照里的预览六项按「未上报」降级。
+        """
+        self._preview_status_provider = provider if callable(provider) else None
+
+    def set_preview_config_provider(
+        self, provider: Optional[Callable[[], Any]]
+    ) -> None:
+        """注入本地预览配置提供方（组合根传 ``PreviewService.config``）。
+
+        传 None 清除；未注入时按预览未初始化处理（只输出安全的默认值）。
+        """
+        self._preview_config_provider = provider if callable(provider) else None
+
+    def _read_snapshot_provider(
+        self, provider: Optional[Callable[[], Any]], label: str
+    ) -> Optional[dict[str, Any]]:
+        """安全读取注入提供方的快照；异常/非 dict 一律按 None 降级。"""
+        if not callable(provider):
+            return None
+        try:
+            data = provider()
+        except Exception as e:  # noqa: BLE001 - 提供方异常绝不影响采集
+            logger.warning("读取%s失败（不影响采集）: %s", label, e)
+            return None
+        return data if isinstance(data, dict) else None
+
+    def _build_client_state_snapshot(self) -> dict[str, Any]:
+        """组装客户端状态快照（纯数据，不发网络）。"""
+        preview_status = self._read_snapshot_provider(
+            self._preview_status_provider, "本地预览状态"
+        )
+        preview_config = self._read_snapshot_provider(
+            self._preview_config_provider, "本地预览配置"
+        )
+        agent_id = str(self._cfg.get("agent_id") or "").strip() or default_device_name()
+        agent_name = str(self._cfg.get("agent_name") or "").strip() or agent_id
+        return build_snapshot(
+            self._cfg,
+            self.get_status(),
+            preview_status,
+            preview_config,
+            agent_id,
+            agent_name,
+            self._version,
+        )
+
+    def _maybe_report_client_state(self, now: float) -> bool:
+        """按 ``CLIENT_STATE_REPORT_INTERVAL`` 节流上报一次客户端状态。
+
+        Args:
+            now: 当前 ``time.monotonic()``（调用方传入，便于测试限频）。
+
+        Returns:
+            True 表示本次上报被服务端接受；False 表示跳过或可恢复失败
+            （下个周期重试）。无论成败都不会抛异常、不会影响采集循环。
+        """
+        last = self._last_client_state_report
+        if last is not None and now - last < CLIENT_STATE_REPORT_INTERVAL:
+            return False
+
+        uploader = getattr(self, "uploader", None)
+        if uploader is None:
+            return False
+        # 未配置上报目标或尚未登录时跳过，不空跑、也不推进计时（登录后立即报）
+        if not getattr(uploader, "destination_configured", False):
+            return False
+        if not getattr(uploader, "has_token", False):
+            return False
+        report = getattr(uploader, "report_client_state", None)
+        if not callable(report):
+            return False
+
+        # 先推进计时再上报：上报阻塞/失败都不会让主循环反复重试
+        self._last_client_state_report = now
+        try:
+            snapshot = self._build_client_state_snapshot()
+            accepted = bool(report(snapshot))
+        except Exception as e:  # noqa: BLE001 - 状态上报绝不影响采集
+            logger.warning("客户端状态上报异常（不影响采集）: %s", e)
+            return False
+        if not accepted:
+            logger.debug("客户端状态上报未被接受，下个周期重试")
+        return accepted
+
     # ---- 主循环 ----
 
     def _run_loop(self):
@@ -535,6 +641,12 @@ class SensorManager:
             if now - last_upload >= 5.0:
                 self.uploader.flush()
                 last_upload = now
+
+            # 客户端状态快照：每 60 秒一次（失败只记日志，下轮重试，绝不影响采集）
+            try:
+                self._maybe_report_client_state(now)
+            except Exception as e:  # noqa: BLE001 - 兜底：状态上报绝不影响采集
+                logger.warning("客户端状态上报异常（不影响采集）: %s", e)
 
             time.sleep(0.2)
 
