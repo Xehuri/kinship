@@ -3,7 +3,7 @@
 MCP Server for {项目名称}.
 
 This server provides tools to interact with the backend AI system:
-phone notifications, reminders, and TTS voice synthesis.
+phone notifications, reminders, TTS voice synthesis, and data source status.
 
 API Base: https://localhost:8768  (后端 HTTPS，端口从 config.yaml 读取)
 WebSocket: wss://localhost:8768/ws
@@ -53,26 +53,53 @@ _AUTH_HEADERS_LOCK = threading.Lock()
 _AUTH_TOKEN_EXPIRY = 0.0        # token 过期时间戳
 
 def _load_service_token() -> str:
-    """从 backend/config/auth.json 读取长期 service token。
+    """按候选路径读取长期 service token（存在且可解析才用）。
+
+    候选顺序：
+    a) <_PROJECT_ROOT>/backend/config/auth.json（仓库根布局，保持原优先级）
+    b) $AXEUH_AUTH_STATE_DIR/auth.json，其次 $AEUH_AUTH_STATE_DIR/auth.json
+    c) <_PROJECT_ROOT>/auth/auth.json（生产布局，Loom 以 kinship-data/ai 为 cwd 时命中）
 
     优先选择 kind=="service" 的 token；若存在多个则取 expires_at 最晚的一个。
-    没有 service token 时回退到 expires_at 最晚的任意 token；都没有则返回 ""。
-    读取失败（文件不存在/JSON 损坏/IO 错误）返回 ""。
+    没有 service token 时回退到 expires_at 最晚的任意 token；都没有或全部读取
+    失败则返回 ""。不抛异常、不回显 token。
     """
-    _auth_path = os.path.join(_PROJECT_ROOT, "backend", "config", "auth.json")
-    try:
-        with open(_auth_path, "r", encoding="utf-8") as f:
-            _auth = json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError, OSError):
-        return ""
-    _tokens = _auth.get("tokens", {})
-    if not _tokens:
-        return ""
-    _service = [(tid, t) for tid, t in _tokens.items() if t.get("kind") == "service"]
-    _pool = _service if _service else list(_tokens.items())
-    # 取 expires_at 最晚的一条
-    _best_id, _best = max(_pool, key=lambda kv: kv[1].get("expires_at", ""))
-    return _best_id
+    _auth_paths = [os.path.join(_PROJECT_ROOT, "backend", "config", "auth.json")]
+    for _env_name in ("AXEUH_AUTH_STATE_DIR", "AEUH_AUTH_STATE_DIR"):
+        _state_dir = os.environ.get(_env_name)
+        if _state_dir:
+            _auth_paths.append(os.path.join(_state_dir, "auth.json"))
+    _auth_paths.append(os.path.join(_PROJECT_ROOT, "auth", "auth.json"))
+    for _auth_path in _auth_paths:
+        try:
+            with open(_auth_path, "r", encoding="utf-8") as f:
+                _auth = json.load(f)
+            _tokens = _auth.get("tokens", {})
+            if not isinstance(_tokens, dict) or not _tokens:
+                continue
+            _entries = [
+                (tid, t) for tid, t in _tokens.items() if isinstance(t, dict)
+            ]
+            if not _entries:
+                continue
+            _service = [(tid, t) for tid, t in _entries if t.get("kind") == "service"]
+            _pool = _service if _service else _entries
+            # 取 expires_at 最晚的一条；非法/缺失值按空串排序，不抛异常
+            _best_id, _ = max(
+                _pool, key=lambda kv: str(kv[1].get("expires_at", "") or "")
+            )
+            if _best_id:
+                return _best_id
+        except (
+            FileNotFoundError,
+            json.JSONDecodeError,
+            OSError,
+            AttributeError,
+            TypeError,
+            ValueError,
+        ):
+            continue
+    return ""
 
 
 def _get_auth_headers(force_refresh: bool = False) -> dict:
@@ -454,6 +481,533 @@ async def tts_speak(params: TtsSpeakInput) -> str:
     
     except Exception as e:
         return _handle_api_error(e)
+
+
+# ── 数据源状态工具（GET /api/sources/status）──────────
+# 契约真源：docs/dev/api-sources-status.md「工具面 / Loom MCP 工具」。
+# 渲染拆成模块级纯函数（不读网络、不依赖 MCP），便于直接导入做无网测试；
+# 所有字段读取都带兜底：缺失/类型不符一律降级为「未知」，绝不抛异常。
+
+_SOURCES_UNKNOWN = "未知"
+# 与 dsh 工具（harness-plugins/packages/kinship-tools）保持同一 markdown 口径：
+# 单条配置/规则摘要最多 240 字符，客户端 state 枚举固定中文映射。
+_SOURCES_SUMMARY_MAX_CHARS = 240
+_SOURCES_STATE_LABELS = {
+    "online": "在线",
+    "stale": "已过期",
+    "offline": "离线",
+    "unknown": "未知",
+}
+
+
+def _sources_display_str(value):
+    """只认非空字符串；其他类型/空白串视为缺失（None）。"""
+    if isinstance(value, str) and value.strip() != "":
+        return value
+    return None
+
+
+def _sources_display_num(value):
+    """只认有限数值（bool 不算）；其他类型视为缺失（None）。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if value != value or value in (float("inf"), float("-inf")):
+        return None
+    return value
+
+
+def _sources_num_text(value) -> str:
+    """数值 → 文本；非数值给「未知」；整数值的 float 按整数显示。"""
+    number = _sources_display_num(value)
+    if number is None:
+        return _SOURCES_UNKNOWN
+    if isinstance(number, float) and number.is_integer():
+        return str(int(number))
+    return str(number)
+
+
+def _sources_mapping(value) -> dict:
+    """值 → dict；不是对象时给空 dict（缺字段按无处理）。"""
+    return value if isinstance(value, dict) else {}
+
+
+def _sources_list(value) -> list:
+    """值 → list；不是数组时给空 list。"""
+    return value if isinstance(value, list) else []
+
+
+def _sources_choice(value, default: str = "all") -> str:
+    """枚举/字符串 → 小写取值；非法值回退 default。"""
+    raw = getattr(value, "value", value)
+    if not isinstance(raw, str):
+        return default
+    text = raw.strip().lower()
+    return text if text else default
+
+
+def _sources_clip(text: str) -> str:
+    """单条摘要超过上限就截断，避免嵌套配置把回答撑爆。"""
+    if len(text) > _SOURCES_SUMMARY_MAX_CHARS:
+        return text[:_SOURCES_SUMMARY_MAX_CHARS] + "..."
+    return text
+
+
+def _sources_config_value(value) -> str:
+    """配置值 → 稳定单行文本（与 dsh 的 configValueText 同口径）。"""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return _sources_num_text(value)
+    if value is None:
+        return "null"
+    try:
+        return _sources_clip(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
+    except (TypeError, ValueError):
+        return _SOURCES_UNKNOWN
+
+
+def _sources_summary_config(value):
+    """配置对象 → "k=v，k2=v2"；不是对象给 None，空对象给「无」。"""
+    if not isinstance(value, dict):
+        return None
+    parts = [f"{key}={_sources_config_value(item)}" for key, item in value.items()]
+    return _sources_clip("，".join(parts)) if parts else "无"
+
+
+def _sources_summary_rules(value):
+    """规则数组 → "标签=值，…"；不是数组给 None，空数组给「无」。"""
+    if not isinstance(value, list):
+        return None
+    parts = []
+    for rule in value:
+        if not isinstance(rule, dict):
+            continue
+        label = (
+            _sources_display_str(rule.get("label"))
+            or _sources_display_str(rule.get("key"))
+            or _SOURCES_UNKNOWN
+        )
+        if "value" in rule:
+            value_text = _sources_config_value(rule.get("value"))
+        else:
+            value_text = _SOURCES_UNKNOWN
+        parts.append(f"{label}={value_text}")
+    return _sources_clip("，".join(parts)) if parts else "无"
+
+
+def _sources_switch(enabled) -> str:
+    """采集开关 → [开]/[关]/[未上报]（null/缺失 = 未上报）。"""
+    if enabled is True:
+        return "[开]"
+    if enabled is False:
+        return "[关]"
+    return "[未上报]"
+
+
+def _sources_client_matches(client, scope: str) -> bool:
+    """该客户端是否属于过滤范围 all/phone/pc（与 dsh 的 clientMatches 同口径）。"""
+    if scope == "all":
+        return True
+    return isinstance(client, dict) and client.get("client_type") == scope
+
+
+def _sources_norm_filter(client) -> str:
+    """client 过滤参数 → all/phone/pc（非法值按 all）。"""
+    text = _sources_choice(client, "all")
+    return text if text in ("all", "phone", "pc") else "all"
+
+
+def _sources_counts(sources):
+    """单个客户端的开关计数 → (开, 关, 未上报)；sources 不是数组时给 None。"""
+    if not isinstance(sources, list):
+        return None
+    enabled = disabled = unknown = 0
+    for item in sources:
+        flag = item.get("enabled") if isinstance(item, dict) else None
+        if flag is True:
+            enabled += 1
+        elif flag is False:
+            disabled += 1
+        else:
+            unknown += 1
+    return enabled, disabled, unknown
+
+
+def _sources_counts_text(counts) -> str:
+    """计数元组 → "开 N / 关 N / 未上报 N"；None 给「未知」。"""
+    if counts is None:
+        return _SOURCES_UNKNOWN
+    return f"开 {counts[0]} / 关 {counts[1]} / 未上报 {counts[2]}"
+
+
+def _sources_client_heading(client: dict) -> str:
+    """`## 名称（类型，id=...）`；id 与名称相同则不重复。"""
+    cid = _sources_display_str(client.get("client_id"))
+    name = _sources_display_str(client.get("name")) or cid or "未知客户端"
+    ctype = _sources_display_str(client.get("client_type")) or "未知类型"
+    id_part = f"，id={cid}" if cid is not None and cid != name else ""
+    return f"## {name}（{ctype}{id_part}）"
+
+
+def _sources_state_line(client: dict) -> str:
+    """`- 在线态：online（在线）`；缺失给未知。"""
+    state = _sources_display_str(client.get("state"))
+    if state is None:
+        return f"- 在线态：{_SOURCES_UNKNOWN}"
+    label = _SOURCES_STATE_LABELS.get(state)
+    return f"- 在线态：{state}" if label is None else f"- 在线态：{state}（{label}）"
+
+
+def _sources_last_seen_line(client: dict) -> str:
+    """`- 最后在线：<ISO>（N 秒前）`；缺字段按未知/省略。"""
+    last_seen = _sources_display_str(client.get("last_seen")) or _SOURCES_UNKNOWN
+    age = _sources_display_num(client.get("last_seen_age_s"))
+    suffix = "" if age is None else f"（{_sources_num_text(age)} 秒前）"
+    return f"- 最后在线：{last_seen}{suffix}"
+
+
+def _sources_presence_line(client: dict) -> str:
+    """presence 摘要：手机电量/前台/锁屏，PC agent 名与最后事件。"""
+    presence = client.get("presence")
+    if not isinstance(presence, dict):
+        return f"- presence：{_SOURCES_UNKNOWN}"
+    parts = []
+    battery = _sources_display_num(presence.get("battery"))
+    if battery is not None:
+        parts.append(f"电量 {_sources_num_text(battery)}%")
+    foreground = _sources_display_str(presence.get("foreground_app"))
+    if foreground is not None:
+        parts.append(f"前台应用 {foreground}")
+    locked = presence.get("locked")
+    if isinstance(locked, bool):
+        parts.append("已锁屏" if locked else "未锁屏")
+    agent = _sources_display_str(presence.get("agent_name"))
+    if agent is not None:
+        parts.append(f"agent_name={agent}")
+    last_event = _sources_display_str(presence.get("last_event_at"))
+    if last_event is not None:
+        parts.append(f"last_event_at={last_event}")
+    return f"- presence：{'，'.join(parts) if parts else '无'}"
+
+
+def _sources_report_line(client: dict) -> str:
+    """上报新鲜度行；从未上报时明确写「未上报」。"""
+    report = client.get("report")
+    if not isinstance(report, dict):
+        return "- 上报：未上报"
+    parts = []
+    received = _sources_display_str(report.get("received_at"))
+    if received is not None:
+        parts.append(f"收到于 {received}")
+    age = _sources_display_num(report.get("age_s"))
+    if age is not None:
+        parts.append(f"{_sources_num_text(age)} 秒前")
+    fresh = report.get("fresh")
+    if isinstance(fresh, bool):
+        parts.append("新鲜" if fresh else "已过期")
+    return f"- 上报：{'，'.join(parts) if parts else '已上报'}"
+
+
+def _render_sources_source(source) -> str:
+    """一个数据源 → 一行（[开]/[关]/[未上报] + 详情/配置/规则摘要），非对象降级。"""
+    if not isinstance(source, dict):
+        return f"  - [未上报] {_SOURCES_UNKNOWN}"
+    sid = _sources_display_str(source.get("id"))
+    name = _sources_display_str(source.get("name")) or sid or _SOURCES_UNKNOWN
+    parts = []
+    if source.get("known") is False:
+        parts.append("客户端自报")
+    detail = _sources_display_str(source.get("detail"))
+    if detail is not None:
+        parts.append(f"详情 {detail}")
+    config = _sources_summary_config(source.get("config"))
+    if config is not None:
+        parts.append(f"配置 {config}")
+    rules = _sources_summary_rules(source.get("rules"))
+    if rules is not None:
+        parts.append(f"规则 {rules}")
+    id_part = f"（{sid}）" if sid is not None and sid != name else ""
+    suffix = "" if not parts else "：" + "；".join(parts)
+    return f"  - {_sources_switch(source.get('enabled'))} {name}{id_part}{suffix}"
+
+
+def _render_sources_client(client) -> str:
+    """一个客户端 → full 模式 markdown 块（与 dsh 的 fullClientBlock 同口径）。"""
+    if not isinstance(client, dict):
+        return f"## {_SOURCES_UNKNOWN}\n- 在线态：{_SOURCES_UNKNOWN}"
+    sources = client.get("sources")
+    lines = [
+        _sources_client_heading(client),
+        _sources_state_line(client),
+        _sources_last_seen_line(client),
+        _sources_presence_line(client),
+        _sources_report_line(client),
+        f"- 开关计数：{_sources_counts_text(_sources_counts(sources))}",
+    ]
+    if not isinstance(sources, list):
+        lines.append(f"- 数据源：{_SOURCES_UNKNOWN}")
+    elif not sources:
+        lines.append("- 数据源：无")
+    else:
+        lines.append("- 数据源：")
+        for source in sources:
+            lines.append(_render_sources_source(source))
+    lines.append(f"- 客户端配置：{_sources_summary_config(client.get('settings')) or '未上报'}")
+    lines.append(f"- 客户端规则：{_sources_summary_rules(client.get('rules')) or '未上报'}")
+    return "\n".join(lines)
+
+
+def _sources_health_row(row) -> str:
+    """服务端健康一行：status + 名称/id + last_sync/records/detail。"""
+    if not isinstance(row, dict):
+        return f"- {_SOURCES_UNKNOWN}：状态{_SOURCES_UNKNOWN}"
+    status = _sources_display_str(row.get("status")) or _SOURCES_UNKNOWN
+    sid = _sources_display_str(row.get("id"))
+    name = _sources_display_str(row.get("name")) or sid or _SOURCES_UNKNOWN
+    id_part = f"（{sid}）" if sid is not None and sid != name else ""
+    detail = _sources_display_str(row.get("detail")) or "无"
+    last_sync = _sources_display_str(row.get("last_sync")) or _SOURCES_UNKNOWN
+    records = _sources_num_text(row.get("records"))
+    return f"- {status} {name}{id_part}：last_sync={last_sync}，records={records}，detail={detail}"
+
+
+def _sources_services_line(services) -> str:
+    """编排服务一行：id=state（reason_code，detail）；非数组/空数组降级。"""
+    if not isinstance(services, list):
+        return f"- 编排服务：{_SOURCES_UNKNOWN}"
+    if not services:
+        return "- 编排服务：无"
+    parts = []
+    for service in services:
+        if not isinstance(service, dict):
+            continue
+        sid = _sources_display_str(service.get("id")) or _SOURCES_UNKNOWN
+        state = _sources_display_str(service.get("state")) or _SOURCES_UNKNOWN
+        extra = [
+            item for item in (
+                _sources_display_str(service.get("reason_code")),
+                _sources_display_str(service.get("detail")),
+            ) if item is not None
+        ]
+        parts.append(f"{sid}={state}" if not extra else f"{sid}={state}（{'，'.join(extra)}）")
+    return f"- 编排服务：{'；'.join(parts) if parts else _SOURCES_UNKNOWN}"
+
+
+def _sources_runtime_line(runtime) -> str:
+    """AI 运行时一行：backend + dsh/loom 各自 status/version/age。"""
+    if not isinstance(runtime, dict):
+        return f"- AI 运行时：{_SOURCES_UNKNOWN}"
+    parts = [f"backend={_sources_display_str(runtime.get('backend')) or _SOURCES_UNKNOWN}"]
+    for key in ("dsh", "loom"):
+        entry = runtime.get(key)
+        if not isinstance(entry, dict):
+            parts.append(f"{key}={_SOURCES_UNKNOWN}")
+            continue
+        status = _sources_display_str(entry.get("status")) or _SOURCES_UNKNOWN
+        extra = []
+        version = _sources_display_str(entry.get("version"))
+        if version is not None:
+            extra.append(f"version={version}")
+        age = _sources_display_num(entry.get("age_s"))
+        if age is not None:
+            extra.append(f"{_sources_num_text(age)} 秒前")
+        parts.append(f"{key}={status}" if not extra else f"{key}={status}（{'，'.join(extra)}）")
+    return "- AI 运行时：" + "；".join(parts)
+
+
+def _sources_health_summary_line(server) -> str:
+    """summary 模式的服务端一行：健康正常/需关注计数 + 逐来源状态。"""
+    health = server.get("health") if isinstance(server, dict) else None
+    if not isinstance(health, list):
+        return f"- 数据源健康：{_SOURCES_UNKNOWN}"
+    normal = 0
+    parts = []
+    for row in health:
+        if not isinstance(row, dict):
+            parts.append(f"{_SOURCES_UNKNOWN}={_SOURCES_UNKNOWN}")
+            continue
+        status = _sources_display_str(row.get("status")) or _SOURCES_UNKNOWN
+        if status == "ok":
+            normal += 1
+        name = (
+            _sources_display_str(row.get("name"))
+            or _sources_display_str(row.get("id"))
+            or _SOURCES_UNKNOWN
+        )
+        parts.append(f"{name}={status}")
+    suffix = "" if not parts else f"（{'，'.join(parts)}）"
+    return f"- 数据源健康：正常 {normal} / 需关注 {len(health) - normal}{suffix}"
+
+
+def _render_sources_server(server) -> str:
+    """服务端 full 块：数据源健康 + 编排服务 + AI 运行时（与 dsh 同口径）。"""
+    server = server if isinstance(server, dict) else None
+    health = server.get("health") if server is not None else None
+    lines = ["## 服务端", "", "### 数据源健康"]
+    if not isinstance(health, list):
+        lines.append(f"- 数据源健康：{_SOURCES_UNKNOWN}")
+    elif not health:
+        lines.append("- 数据源健康：无")
+    else:
+        for row in health:
+            lines.append(_sources_health_row(row))
+    services = server.get("services") if server is not None else None
+    lines.extend(["", "### 编排服务", _sources_services_line(services)])
+    runtime = server.get("ai_runtime") if server is not None else None
+    lines.extend(["", "### AI 运行时", _sources_runtime_line(runtime)])
+    return "\n".join(lines)
+
+
+def _render_sources_status_full(payload, client="all") -> str:
+    """full 模式：客户端逐开关 + 服务端健康/服务/AI 运行时（与 dsh 同口径）。"""
+    data = _sources_mapping(payload)
+    scope = _sources_norm_filter(client)
+    clients = _sources_list(data.get("clients"))
+    selected = [item for item in clients if _sources_client_matches(item, scope)]
+    blocks = [
+        "# 数据源状态\n\n生成时间："
+        f"{_sources_display_str(data.get('generated_at')) or _SOURCES_UNKNOWN}"
+        f"（schema {_sources_num_text(data.get('schema'))}）"
+    ]
+    if not selected:
+        blocks.append("（没有符合条件的客户端状态）")
+    else:
+        for item in selected:
+            blocks.append(_render_sources_client(item))
+    blocks.append(_render_sources_server(data.get("server")))
+    return "\n\n".join(blocks)
+
+
+def _render_sources_summary_client(client) -> str:
+    """一个客户端 → summary 模式块：身份、在线态与开关计数（与 dsh 同口径）。"""
+    if not isinstance(client, dict):
+        return (
+            f"## {_SOURCES_UNKNOWN}\n- 在线态：{_SOURCES_UNKNOWN}"
+            f"\n- 开关计数：{_SOURCES_UNKNOWN}"
+        )
+    return "\n".join([
+        _sources_client_heading(client),
+        _sources_state_line(client),
+        f"- 开关计数：{_sources_counts_text(_sources_counts(client.get('sources')))}",
+    ])
+
+
+def _render_sources_server_summary(server) -> str:
+    """服务端 summary 块：只有一行健康摘要（与 dsh 同口径）。"""
+    return "\n".join(["## 服务端", _sources_health_summary_line(server)])
+
+
+def _render_sources_status_summary(payload, client="all") -> str:
+    """summary 模式：只给客户端在线/计数 + 服务端一行健康摘要（与 dsh 同口径）。"""
+    data = _sources_mapping(payload)
+    scope = _sources_norm_filter(client)
+    clients = _sources_list(data.get("clients"))
+    selected = [item for item in clients if _sources_client_matches(item, scope)]
+    blocks = [
+        "# 数据源状态\n\n生成时间："
+        f"{_sources_display_str(data.get('generated_at')) or _SOURCES_UNKNOWN}"
+        f"（schema {_sources_num_text(data.get('schema'))}）"
+    ]
+    if not selected:
+        blocks.append("（没有符合条件的客户端状态）")
+    else:
+        for item in selected:
+            blocks.append(_render_sources_summary_client(item))
+    blocks.append(_render_sources_server_summary(data.get("server")))
+    return "\n\n".join(blocks)
+
+
+def _render_sources_status(payload, client="all", detail="full") -> str:
+    """数据源状态渲染入口：detail=summary 走摘要，其余走 full。"""
+    if _sources_choice(detail, "full") == "summary":
+        return _render_sources_status_summary(payload, client)
+    return _render_sources_status_full(payload, client)
+
+
+class SourcesClientScope(str, Enum):
+    """数据源状态查询范围。"""
+    ALL = "all"
+    PHONE = "phone"
+    PC = "pc"
+
+
+class SourcesDetailLevel(str, Enum):
+    """数据源状态输出详细程度。"""
+    SUMMARY = "summary"
+    FULL = "full"
+
+
+class DataSourcesStatusInput(BaseModel):
+    """数据源状态查询的输入参数"""
+    model_config = ConfigDict(extra="forbid")
+
+    client: SourcesClientScope = Field(
+        default=SourcesClientScope.ALL,
+        description="查询范围：all 全部（默认）/ phone 只看手机 / pc 只看 PC"
+    )
+    detail: SourcesDetailLevel = Field(
+        default=SourcesDetailLevel.FULL,
+        description="详细程度：full 逐项给开关态、规则与配置（默认）/ summary 只给在线与开关计数"
+    )
+    response_format: ResponseFormat = Field(
+        default=ResponseFormat.MARKDOWN,
+        description="输出格式 (markdown/json)"
+    )
+
+
+@mcp.tool(
+    name="get_data_sources_status",
+    annotations={
+        "title": "Get Data Sources Status",
+        "readOnlyHint": True,
+        "destructiveHint": False,
+        "idempotentHint": True,
+        "openWorldHint": True
+    }
+)
+async def get_data_sources_status(params: DataSourcesStatusInput) -> str:
+    """查看手机与 PC 的采集开关、规则、配置，以及服务端数据源健康状态。
+
+    数据来源：GET /api/sources/status（后端聚合视图）。当需要判断"某个数据源有没有开、
+    采集规则是什么、客户端在不在线、服务端六类数据源是否健康"时使用。
+    在线判定口径以 docs/dev/api-sources-status.md 为准（手机心跳 ≤180 秒在线，
+    PC 状态上报 ≤600 秒在线），不根据客户端自报时间猜测。
+
+    Args:
+        params (DataSourcesStatusInput): Validated input containing:
+            - client: all/phone/pc（默认 all）
+            - detail: summary/full（默认 full）
+            - response_format: markdown/json（默认 markdown）
+
+    Returns:
+        str: markdown 模式给出客户端在线态/最后在线/上报新鲜度、逐开关
+        [开]/[关]/[未上报] 与规则/配置摘要、服务端健康六行、编排服务与 AI 运行时摘要；
+        json 模式返回后端原始信封。
+    """
+    try:
+        data = await _make_api_request(
+            "/api/sources/status",
+            method="GET",
+            base_url=AGENT_API_BASE_URL
+        )
+    except Exception as e:
+        return _handle_api_error(e)
+
+    if params.response_format == ResponseFormat.JSON:
+        try:
+            return json.dumps(data, indent=2, ensure_ascii=False)
+        except (TypeError, ValueError):
+            return json.dumps({"error": "后端返回内容无法序列化"}, ensure_ascii=False)
+
+    if not isinstance(data, dict):
+        return "数据源状态读取失败: 后端返回的不是对象"
+
+    try:
+        return _render_sources_status(data, params.client, params.detail)
+    except Exception:
+        return "数据源状态渲染失败：后端返回格式无法识别。"
 
 
 # ============ Main Entry ============
