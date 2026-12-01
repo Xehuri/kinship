@@ -45,6 +45,13 @@ export const DEFAULT_MCP_ALIASES: readonly McpAlias[] = [
     fallbackTargets: ['mcp__ai_mcp__list_reminders'],
   },
   {
+    // Data-source status ships both as the native kinship-tools read and as the
+    // Loom MCP tool; the fallback covers compositions where ai_mcp is mounted.
+    alias: 'mcp_ai_mcp_get_data_sources_status',
+    target: 'ai-mcp_get_data_sources_status',
+    fallbackTargets: ['mcp__ai_mcp__get_data_sources_status'],
+  },
+  {
     alias: 'mcp_search_web_search',
     target: 'mcp__search__web_search',
     fallbackTargets: ['mcp__search-mcp__web_search'],

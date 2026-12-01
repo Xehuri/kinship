@@ -23,7 +23,7 @@ harness-plugins/
     kinship-plan/           # daily plan JSON/md/ledger + CAS，v1 不可服务时写当日覆盖层
     kinship-plan-scheduler/ # Loom 计划调度器的 dsh 移植：母版/覆盖层 + 唤醒队列
     kinship-compact/        # compact_context：模型可调用的手动压缩（回合结束后执行）
-    kinship-tools/          # 手机通知 / 提醒板 / TTS 原生工具（经 bridge 直连后端）
+    kinship-tools/          # 手机通知 / 提醒板 / TTS / 数据源状态原生工具（经 bridge 直连后端）
     kinship-isolation/      # preset 级排异：遮蔽 host 提示词段 + 限制 host 工具
     kinship-task-compat/    # task / todowrite / MCP aliases
   tests/
@@ -44,7 +44,7 @@ export PATH=<NODE_PREFIX>/bin:$PATH
 cd harness-plugins
 npm install
 npm run link:dsh   # 把安装机的 @deepseek-ai/* 链到本 workspace node_modules
-npm run verify     # typecheck + build + tests（375 个用例，32 个文件）
+npm run verify     # typecheck + build + tests（391 个用例，32 个文件）
 ```
 
 `npm run build` 串行跑 **7 个 tsc 项目，顺序即依赖顺序**：
@@ -635,6 +635,7 @@ mcp__<serverName>__<rawName>
 | `mcp_ai_mcp_send_notification` | `ai-mcp_send_notification`（原生） | `mcp__ai_mcp__send_notification` |
 | `mcp_ai_mcp_send_reminder` | `ai-mcp_send_reminder`（原生） | `mcp__ai_mcp__send_reminder` |
 | `mcp_ai_mcp_list_reminders` | `ai-mcp_list_reminders`（原生） | `mcp__ai_mcp__list_reminders` |
+| `mcp_ai_mcp_get_data_sources_status` | `ai-mcp_get_data_sources_status`（原生） | `mcp__ai_mcp__get_data_sources_status` |
 | `mcp_search_web_search` | `mcp__search__web_search` | `mcp__search-mcp__web_search` |
 
 目标定义可见时注册同 execute 的 alias；MCP 晚连接时 `tools/change` 会补注册。
@@ -644,7 +645,7 @@ mcp__<serverName>__<rawName>
 
 ## kinship-tools
 
-preset 级的四个原生工具，替代 `ai_mcp` MCP 进程：`inject = ['tools','kinshipBridge']`，
+preset 级的五个原生工具，替代 `ai_mcp` MCP 进程：`inject = ['tools','kinshipBridge']`，
 只在 `kinship` preset 作用域注册，全部经 `kinshipBridge` 服务走 bridge 内存凭据访问后端。
 
 | 工具 | 参数 | 行为 |
@@ -653,6 +654,7 @@ preset 级的四个原生工具，替代 `ai_mcp` MCP 进程：`inject = ['tools
 | `ai-mcp_send_reminder` | `{text, response_format?}` | 整块覆盖提醒板；`text` 去首尾空白后 ≤ 2000 字符（配置 `maxReminderChars`）；空串=清空；成功 `提醒板已更新（<时刻>）` / `提醒板已清空` |
 | `ai-mcp_list_reminders` | `{response_format?}` | 读提醒板全文，围栏代码块原样包裹 + `updated_at` |
 | `tts_speak` | `{text, voice?, style?, user_id?, response_format?}` | `POST /api/screen/tts/speak`（`send_audio:true`，`voice` 默认 `mimo_default`）；成功回 `TTS语音已成功发送: "<前 50 字预览>"` |
+| `ai-mcp_get_data_sources_status` | `{client?, detail?, response_format?}` | `GET /api/sources/status`：每个客户端的在线态/最后在线/presence/上报新鲜度、逐开关 `[开]/[关]/[未上报]` 与规则/配置摘要、服务端六个数据源健康 + 编排服务 + AI 运行时；`client` 取 `all`/`phone`/`pc`，`detail` 取 `full`/`summary` |
 
 - 返回文案与错误句（401/403/404/429/500/连接失败/超时）镜像 `ai_mcp.py` 的对应工具；
   `response_format: "json"` 时返回后端原始信封的 JSON 字符串。
@@ -660,8 +662,10 @@ preset 级的四个原生工具，替代 `ai_mcp` MCP 进程：`inject = ['tools
   工具失败也只体现在 `ok:false` + 文本里。
 - 输入校验在工具内做：空白 `title`/`content`/`text` 直接拒绝，提醒板超长在调用后端前
   就返回失败原因。
-- 别名：Loom prompt 里的 `mcp_ai_mcp_*` 名字由 `kinship-task-compat` 映射到这四个
-  原生名（fallback 保留旧的 `mcp__ai_mcp__*`，MCP server 还在时仍可用）。
+- 别名：Loom prompt 里的 `mcp_ai_mcp_*` 名字由 `kinship-task-compat` 映射到这五个
+  原生名（五个都保留旧的 `mcp__ai_mcp__*` fallback，ai_mcp MCP server 还在时仍可用）。
+- 数据源状态的 markdown 渲染对缺失/类型异常字段统一降级为「未知」，不抛异常；
+  `detail: "summary"` 只输出每个客户端的在线态与开关计数，以及服务端健康一行摘要。
 
 ## kinship-isolation
 
@@ -697,7 +701,7 @@ preset 级排异插件：不改 host 配置，只让 `kinship` preset 下的会�
   `command-compact`、`compact-context`（= `kinship-compact` 的 `compact_context`）、
   `tool-result-pruner`；该组 `isolate` 了 `compaction` 与 `toolResultPruner`，
   所以工具拿到的是本会话自己的压缩服务）、`kinship-plan`、`kinship-task-compat`、
-  `kinship-tools`（手机通知/提醒板/TTS 四个原生工具，见
+  `kinship-tools`（手机通知/提醒板/TTS/数据源状态 五个原生工具，见
   [kinship-tools](#kinship-tools)）、`kinship-isolation`（preset 级排异：遮蔽 host
   提示词段并限制 host 工具，见 [kinship-isolation](#kinship-isolation)）
 - 不挂 `kinship-memory`、`kinship-context-watch`、`kinship-qq`
@@ -754,7 +758,7 @@ profile 使用方式：profile 的 `dsh.profile.bundles` 加
   `POST/GET /v1/kinship/paths`（落 `$DSH_HOME/kinship/paths.json`），后端在启动/
   data_paths/ai_surface/health 上线四个时机推一次；其它行不依赖它。
 - `kinship-tools` 的工具授权同样靠后端推送（`POST /v1/kinship/tool-auth`，内存态不
-  落盘），所以后端没起或还没推时这四个工具只回错误文本，不影响会话其它能力。
+  落盘），所以后端没起或还没推时这五个工具只回错误文本，不影响会话其它能力。
 - 连字符工具名（`ai-mcp_send_notification` 等）已在真实 dsh `0.2.2-rc.3` 的工具
   注册表里验证：`register` 接受、`definitions()` / `schemas()` 原样返回；未跑真实
   模型回合，模型提供方按 OpenAI 兼容的 `[A-Za-z0-9_-]{1,64}` 规则接受（dsh 自己的

@@ -363,6 +363,30 @@ describe('tool-auth route', () => {
     expect(response.status).toBe(405)
     expect(response.body.error).toBe('method_not_allowed')
   })
+
+  it('serves data-source status through the mounted bridge service', async () => {
+    const backend = await startBackend(replyJson(200, {
+      schema: 1,
+      generated_at: '2026-11-30T00:46:12+08:00',
+      clients: [],
+    }))
+    const bridge = await mount(tempHome())
+    await call(bridge.base, '/v1/kinship/tool-auth', {
+      method: 'POST',
+      body: JSON.stringify({ ...PUSH, base_url: backend.base }),
+    })
+
+    const result = await bridge.service.dataSourcesStatus()
+
+    expect(result).toEqual({
+      ok: true,
+      status: 200,
+      data: { schema: 1, generated_at: '2026-11-30T00:46:12+08:00', clients: [] },
+    })
+    expect(backend.requests.map(request => [request.method, request.path])).toEqual([
+      ['GET', '/api/sources/status'],
+    ])
+  })
 })
 
 describe('tool-auth backend client', () => {
@@ -428,6 +452,36 @@ describe('tool-auth backend client', () => {
       style: '开心',
       send_audio: true,
       user_id: 'u1',
+    })
+  })
+
+  it('reads the aggregated data-source status with the pushed token', async () => {
+    const backend = await startBackend(replyJson(200, { schema: 1, clients: [] }))
+    const store = new ToolAuthStore()
+    store.configure({ ...PUSH, base_url: backend.base })
+    const client = new ToolAuthClient({ auth: () => store.current() })
+
+    const result = await client.dataSourcesStatus()
+
+    expect(result).toEqual({ ok: true, status: 200, data: { schema: 1, clients: [] } })
+    expect(backend.requests).toHaveLength(1)
+    const request = backend.requests[0]
+    expect(request?.method).toBe('GET')
+    expect(request?.path).toBe('/api/sources/status')
+    expect(request?.authorization).toBe(`Bearer ${PUSH.token}`)
+    expect(request?.body).toBe('')
+  })
+
+  it('maps a 401 from the data-source status route', async () => {
+    const backend = await startBackend(replyJson(401, { detail: '未授权访问，请先登录' }))
+    const store = new ToolAuthStore()
+    store.configure({ ...PUSH, base_url: backend.base })
+    const client = new ToolAuthClient({ auth: () => store.current() })
+
+    expect(await client.dataSourcesStatus()).toEqual({
+      ok: false,
+      status: 401,
+      error: 'HTTP 401: 未授权访问，请先登录',
     })
   })
 

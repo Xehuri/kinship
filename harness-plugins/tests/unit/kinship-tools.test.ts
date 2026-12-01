@@ -1,12 +1,12 @@
 /**
- * Acceptance for `kinship-tools`: the four native Kinship tools that replace the
+ * Acceptance for `kinship-tools`: the five native Kinship tools that replace the
  * ai_mcp MCP server, driven over a fake `kinshipBridge` service and a fake Cordis
  * context.
  *
  * The cases pin the contract the Loom prompts already rely on: the tool names,
  * their arguments, the answer texts of `ai_mcp.py`, the reminder-board length
- * bound, and the two degradation paths (no bridge, no pushed credentials), which
- * must answer text instead of throwing.
+ * bound, the data-source status rendering, and the degradation paths (no bridge,
+ * no pushed credentials), which must answer text instead of throwing.
  */
 
 import type { Context } from '@deepseek-ai/cordis'
@@ -33,6 +33,7 @@ interface BridgeAuthStatus {
 type NotifyMock = Mock<(input: { title: string, content: string }) => Promise<BridgeToolResult>>
 type RemindMock = Mock<(input: { text: string }) => Promise<BridgeToolResult>>
 type ListMock = Mock<() => Promise<BridgeToolResult>>
+type DataSourcesStatusMock = Mock<() => Promise<BridgeToolResult>>
 type TtsMock = Mock<(input: {
   text: string
   voice?: string
@@ -44,6 +45,7 @@ interface FakeBridge {
   readonly notify: NotifyMock
   readonly remind: RemindMock
   readonly listReminders: ListMock
+  readonly dataSourcesStatus: DataSourcesStatusMock
   readonly tts: TtsMock
   readonly service: object
 }
@@ -90,6 +92,7 @@ function createFakeBridge(options: HarnessOptions): FakeBridge {
     async () => emptyResult(),
   )
   const listReminders = vi.fn<() => Promise<BridgeToolResult>>(async () => emptyResult())
+  const dataSourcesStatus = vi.fn<() => Promise<BridgeToolResult>>(async () => emptyResult())
   const tts = vi.fn<(input: {
     text: string
     voice?: string
@@ -100,8 +103,9 @@ function createFakeBridge(options: HarnessOptions): FakeBridge {
     notify,
     remind,
     listReminders,
+    dataSourcesStatus,
     tts,
-    service: { toolAuth, notify, remind, listReminders, tts },
+    service: { toolAuth, notify, remind, listReminders, dataSourcesStatus, tts },
   }
 }
 
@@ -194,6 +198,7 @@ const TOOL_NAMES = [
   'ai-mcp_send_reminder',
   'ai-mcp_list_reminders',
   'tts_speak',
+  'ai-mcp_get_data_sources_status',
 ] as const
 
 afterEach(() => {
@@ -207,7 +212,7 @@ describe('kinship-tools plugin surface', () => {
     expect(Config).toBeDefined()
   })
 
-  it('registers exactly the four Loom-compatible tool names', () => {
+  it('registers exactly the five Loom-compatible tool names', () => {
     const harness = createHarness()
     expect(harness.tools.map(tool => tool.name)).toEqual([...TOOL_NAMES])
     expect(harness.info.some(line => line.includes('ai-mcp_send_notification'))).toBe(true)
@@ -234,15 +239,45 @@ describe('kinship-tools plugin surface', () => {
     )
   })
 
+  it('declares the data-source status argument surface', () => {
+    const harness = createHarness()
+    const status = toolOf(harness, 'ai-mcp_get_data_sources_status').parameters
+    expect(status['required']).toBeUndefined()
+    const props = status['properties'] as Record<string, Record<string, unknown>>
+    expect(Object.keys(props).sort()).toEqual(['client', 'detail', 'response_format'])
+    expect(props['client']?.['enum']).toEqual(['all', 'phone', 'pc'])
+    expect(props['client']?.['default']).toBe('all')
+    expect(props['detail']?.['enum']).toEqual(['summary', 'full'])
+    expect(props['detail']?.['default']).toBe('full')
+    expect(props['response_format']?.['enum']).toEqual(['markdown', 'json'])
+  })
+
   it('unregisters every tool on dispose', () => {
     const harness = createHarness()
-    expect(harness.tools).toHaveLength(4)
+    expect(harness.tools).toHaveLength(5)
     harness.dispose()
     expect(harness.tools).toHaveLength(0)
   })
 })
 
 describe('kinship-tools without a usable bridge', () => {
+  it('degrades a malformed clients envelope to 未知', async () => {
+    const harness = createHarness()
+    const bridge = harness.bridge
+    if (bridge === null) throw new Error('fake bridge missing')
+    bridge.dataSourcesStatus.mockResolvedValue({
+      ok: true,
+      status: 200,
+      data: { schema: 1, clients: 'nope', server: {} },
+    })
+
+    const value = await callTool(toolOf(harness, 'ai-mcp_get_data_sources_status'), {})
+
+    expect(value.ok).toBe(true)
+    expect(value.text).toContain('（客户端状态未知）')
+    expect(value.text).toContain('- 数据源健康：未知')
+  })
+
   it('answers a readable text when no bridge is mounted', async () => {
     const harness = createHarness({ bridge: false })
     const value = await callTool(toolOf(harness, 'ai-mcp_send_notification'), {
@@ -528,5 +563,392 @@ describe('tts_speak', () => {
     const value = await callTool(toolOf(harness, 'tts_speak'), { text: '  ' })
     expect(value).toEqual({ ok: false, text: 'TTS发送失败: text 不能为空' })
     expect(harness.bridge?.tts).not.toHaveBeenCalled()
+  })
+})
+
+/** One representative `GET /api/sources/status` envelope used by the cases. */
+const STATUS_PAYLOAD = {
+  schema: 1,
+  generated_at: '2026-11-30T00:46:12+08:00',
+  clients: [
+    {
+      client_type: 'phone',
+      client_id: '手机',
+      name: '手机',
+      online: true,
+      state: 'online',
+      last_seen: '2026-11-30T00:46:02+08:00',
+      last_seen_age_s: 10,
+      presence_source: 'heartbeat',
+      presence: { battery: 84, foreground_app: 'RustDesk', locked: false },
+      report: {
+        received_at: '2026-11-30T00:45:02+08:00',
+        reported_at: '2026-11-30T00:45:00+08:00',
+        age_s: 70,
+        fresh: true,
+        app_version: '1.2.3',
+        platform: 'android 15',
+      },
+      sources: [
+        {
+          id: 'gps',
+          name: '位置',
+          group: '采集与上传',
+          known: true,
+          reported: true,
+          enabled: true,
+          running: true,
+          detail: '',
+          config: { interval_ms: 300_000 },
+          rules: [{ key: 'interval', label: '采集间隔', value: '5 分钟' }],
+        },
+        {
+          id: 'notification',
+          name: '通知',
+          group: '采集与上传',
+          known: true,
+          reported: true,
+          enabled: false,
+          running: false,
+          detail: '未授予通知权限',
+        },
+        {
+          id: 'audio',
+          name: '环境音频',
+          group: '采集与上传',
+          known: true,
+          reported: false,
+          enabled: null,
+          running: null,
+        },
+        {
+          id: 'custom',
+          name: '自定义源',
+          known: false,
+          reported: true,
+          enabled: true,
+          config: { x: 1 },
+        },
+      ],
+      settings: { loop_ms: 30_000 },
+      rules: [{ key: 'upload_mode', label: '上传模式', value: 'interval' }],
+    },
+    {
+      client_type: 'pc',
+      client_id: 'PC-01',
+      name: '工作站',
+      online: false,
+      state: 'stale',
+      last_seen_age_s: 900,
+      presence_source: 'report',
+      presence: { agent_name: '我的电脑', last_event_at: '2026-11-30T00:30:00+08:00' },
+      report: null,
+      sources: [
+        {
+          id: 'window',
+          name: '前台窗口',
+          group: '基础感知',
+          known: true,
+          reported: true,
+          enabled: true,
+          running: true,
+        },
+      ],
+      settings: null,
+      rules: null,
+    },
+  ],
+  server: {
+    health: [
+      {
+        id: 'phone_health',
+        name: '手机健康数据',
+        status: 'ok',
+        last_sync: '2026-11-30T00:45:00+08:00',
+        records: 763,
+        detail: '',
+      },
+      {
+        id: 'pc_sensor',
+        name: 'PC 采集',
+        status: 'attention',
+        records: 0,
+        detail: '无近期事件',
+      },
+    ],
+    services: [{ id: 'kernel', state: 'ready', reason_code: '', detail: '' }],
+    ai_runtime: {
+      backend: 'dsh',
+      dsh: { status: 'online', version: '0.1.0', age_s: 3.8 },
+      loom: { status: 'unknown', version: null, age_s: null },
+    },
+  },
+  summary: { phone_online: true, pc_online: false },
+}
+
+/** The full-mode markdown the fixture renders to, pinned byte for byte. */
+const STATUS_MARKDOWN_FULL = [
+  '# 数据源状态',
+  '',
+  '生成时间：2026-11-30T00:46:12+08:00（schema 1）',
+  '',
+  '## 手机（phone）',
+  '- 在线态：online（在线）',
+  '- 最后在线：2026-11-30T00:46:02+08:00（10 秒前）',
+  '- presence：电量 84%，前台应用 RustDesk，未锁屏',
+  '- 上报：收到于 2026-11-30T00:45:02+08:00，70 秒前，新鲜',
+  '- 开关计数：开 2 / 关 1 / 未上报 1',
+  '- 数据源：',
+  '  - [开] 位置（gps）：配置 interval_ms=300000；规则 采集间隔=5 分钟',
+  '  - [关] 通知（notification）：详情 未授予通知权限',
+  '  - [未上报] 环境音频（audio）',
+  '  - [开] 自定义源（custom）：客户端自报；配置 x=1',
+  '- 客户端配置：loop_ms=30000',
+  '- 客户端规则：上传模式=interval',
+  '',
+  '## 工作站（pc，id=PC-01）',
+  '- 在线态：stale（已过期）',
+  '- 最后在线：未知（900 秒前）',
+  '- presence：agent_name=我的电脑，last_event_at=2026-11-30T00:30:00+08:00',
+  '- 上报：未上报',
+  '- 开关计数：开 1 / 关 0 / 未上报 0',
+  '- 数据源：',
+  '  - [开] 前台窗口（window）',
+  '- 客户端配置：未上报',
+  '- 客户端规则：未上报',
+  '',
+  '## 服务端',
+  '',
+  '### 数据源健康',
+  '- ok 手机健康数据（phone_health）：last_sync=2026-11-30T00:45:00+08:00，records=763，detail=无',
+  '- attention PC 采集（pc_sensor）：last_sync=未知，records=0，detail=无近期事件',
+  '',
+  '### 编排服务',
+  '- 编排服务：kernel=ready',
+  '',
+  '### AI 运行时',
+  '- AI 运行时：backend=dsh；dsh=online（version=0.1.0，3.8 秒前）；loom=unknown',
+].join('\n')
+
+/** The summary-mode markdown for the same fixture. */
+const STATUS_MARKDOWN_SUMMARY = [
+  '# 数据源状态',
+  '',
+  '生成时间：2026-11-30T00:46:12+08:00（schema 1）',
+  '',
+  '## 手机（phone）',
+  '- 在线态：online（在线）',
+  '- 开关计数：开 2 / 关 1 / 未上报 1',
+  '',
+  '## 工作站（pc，id=PC-01）',
+  '- 在线态：stale（已过期）',
+  '- 开关计数：开 1 / 关 0 / 未上报 0',
+  '',
+  '## 服务端',
+  '- 数据源健康：正常 1 / 需关注 1（手机健康数据=ok，PC 采集=attention）',
+].join('\n')
+
+describe('ai-mcp_get_data_sources_status', () => {
+  it('renders the full markdown digest of every client and both server halves', async () => {
+    const harness = createHarness()
+    const bridge = harness.bridge
+    if (bridge === null) throw new Error('fake bridge missing')
+    bridge.dataSourcesStatus.mockResolvedValue({ ok: true, status: 200, data: STATUS_PAYLOAD })
+    const tool = toolOf(harness, 'ai-mcp_get_data_sources_status')
+
+    const value = await callTool(tool, {})
+
+    expect(value.ok).toBe(true)
+    expect(value.text).toBe(STATUS_MARKDOWN_FULL)
+    expect(contentText(tool, value)).toBe(STATUS_MARKDOWN_FULL)
+    expect(bridge.dataSourcesStatus).toHaveBeenCalledTimes(1)
+  })
+
+  it('renders counts and one server line in summary mode', async () => {
+    const harness = createHarness()
+    const bridge = harness.bridge
+    if (bridge === null) throw new Error('fake bridge missing')
+    bridge.dataSourcesStatus.mockResolvedValue({ ok: true, status: 200, data: STATUS_PAYLOAD })
+
+    const value = await callTool(toolOf(harness, 'ai-mcp_get_data_sources_status'), {
+      detail: 'summary',
+    })
+
+    expect(value.ok).toBe(true)
+    expect(value.text).toBe(STATUS_MARKDOWN_SUMMARY)
+    expect(value.text).not.toContain('[开]')
+  })
+
+  it('filters to one client type while keeping the server half', async () => {
+    const harness = createHarness()
+    const bridge = harness.bridge
+    if (bridge === null) throw new Error('fake bridge missing')
+    bridge.dataSourcesStatus.mockResolvedValue({ ok: true, status: 200, data: STATUS_PAYLOAD })
+
+    const value = await callTool(toolOf(harness, 'ai-mcp_get_data_sources_status'), {
+      client: 'pc',
+    })
+
+    expect(value.ok).toBe(true)
+    expect(value.text).toContain('## 工作站（pc，id=PC-01）')
+    expect(value.text).not.toContain('## 手机（phone）')
+    expect(value.text).toContain('## 服务端')
+  })
+
+  it('says so when there is no client to report', async () => {
+    const harness = createHarness()
+    const bridge = harness.bridge
+    if (bridge === null) throw new Error('fake bridge missing')
+    bridge.dataSourcesStatus.mockResolvedValue({
+      ok: true,
+      status: 200,
+      data: {
+        schema: 1,
+        generated_at: '2026-11-30T00:46:12+08:00',
+        clients: [],
+        server: { health: [] },
+      },
+    })
+
+    const value = await callTool(toolOf(harness, 'ai-mcp_get_data_sources_status'), {})
+
+    expect(value.ok).toBe(true)
+    expect(value.text).toContain('（没有符合条件的客户端状态）')
+    expect(value.text).toContain('- 数据源健康：无')
+    expect(value.text).toContain('- 编排服务：未知')
+    expect(value.text).toContain('- AI 运行时：未知')
+  })
+
+  it('marks a client that never reported and one with no online evidence', async () => {
+    const harness = createHarness()
+    const bridge = harness.bridge
+    if (bridge === null) throw new Error('fake bridge missing')
+    bridge.dataSourcesStatus.mockResolvedValue({
+      ok: true,
+      status: 200,
+      data: {
+        schema: 1,
+        clients: [
+          {
+            client_type: 'phone',
+            client_id: '手机',
+            name: '手机',
+            state: 'offline',
+            report: null,
+            sources: [],
+          },
+        ],
+        server: { health: [] },
+      },
+    })
+
+    const value = await callTool(toolOf(harness, 'ai-mcp_get_data_sources_status'), {})
+
+    expect(value.ok).toBe(true)
+    expect(value.text).toContain('- 在线态：offline（离线）')
+    expect(value.text).toContain('- 最后在线：未知')
+    expect(value.text).toContain('- 上报：未上报')
+    expect(value.text).toContain('- 数据源：无')
+  })
+
+  it('returns the raw backend envelope in json mode', async () => {
+    const harness = createHarness()
+    const bridge = harness.bridge
+    if (bridge === null) throw new Error('fake bridge missing')
+    bridge.dataSourcesStatus.mockResolvedValue({ ok: true, status: 200, data: STATUS_PAYLOAD })
+
+    const value = await callTool(toolOf(harness, 'ai-mcp_get_data_sources_status'), {
+      response_format: 'json',
+    })
+
+    expect(value.ok).toBe(true)
+    expect(JSON.parse(value.text)).toEqual(STATUS_PAYLOAD)
+    expect(value.data).toEqual(STATUS_PAYLOAD)
+  })
+
+  it('degrades every malformed field to 未知 instead of throwing', async () => {
+    const harness = createHarness()
+    const bridge = harness.bridge
+    if (bridge === null) throw new Error('fake bridge missing')
+    bridge.dataSourcesStatus.mockResolvedValue({
+      ok: true,
+      status: 200,
+      data: {
+        schema: 'bad',
+        clients: [
+          {
+            client_type: 'phone',
+            state: 42,
+            last_seen: 5,
+            presence: { battery: 'high' },
+            report: {},
+            sources: 'bad',
+            settings: 7,
+            rules: 'x',
+          },
+        ],
+        server: { health: [null, { id: 'x' }], services: 'bad', ai_runtime: 7 },
+      },
+    })
+
+    const value = await callTool(toolOf(harness, 'ai-mcp_get_data_sources_status'), {})
+
+    expect(value.ok).toBe(true)
+    expect(value.text).toContain('生成时间：未知（schema 未知）')
+    expect(value.text).toContain('## 未知客户端（phone）')
+    expect(value.text).toContain('- 在线态：未知')
+    expect(value.text).toContain('- presence：未知')
+    expect(value.text).toContain('- 开关计数：未知')
+    expect(value.text).toContain('- 数据源：未知')
+    expect(value.text).toContain('- 客户端配置：未上报')
+    expect(value.text).toContain('- 客户端规则：未上报')
+    expect(value.text).toContain('- 未知：状态未知')
+    expect(value.text).toContain('- 编排服务：未知')
+    expect(value.text).toContain('- AI 运行时：未知')
+  })
+
+  it('answers a readable text when no bridge is mounted', async () => {
+    const harness = createHarness({ bridge: false })
+    const value = await callTool(toolOf(harness, 'ai-mcp_get_data_sources_status'), {})
+    expect(value.ok).toBe(false)
+    expect(value.text).toContain('Kinship 桥服务不可用')
+  })
+
+  it('answers a readable text when the backend never pushed credentials', async () => {
+    const harness = createHarness({ configured: false })
+    const bridge = harness.bridge
+    if (bridge === null) throw new Error('fake bridge missing')
+    const value = await callTool(toolOf(harness, 'ai-mcp_get_data_sources_status'), {})
+    expect(value.ok).toBe(false)
+    expect(value.text).toContain('尚未收到后端的工具授权')
+    expect(bridge.dataSourcesStatus).not.toHaveBeenCalled()
+  })
+
+  it('mirrors the Loom error text for a backend 500', async () => {
+    const harness = createHarness()
+    const bridge = harness.bridge
+    if (bridge === null) throw new Error('fake bridge missing')
+    bridge.dataSourcesStatus.mockResolvedValue({
+      ok: false,
+      status: 500,
+      error: 'HTTP 500: 数据源状态检查失败',
+    })
+
+    const value = await callTool(toolOf(harness, 'ai-mcp_get_data_sources_status'), {})
+
+    expect(value.ok).toBe(false)
+    expect(value.text).toBe('Error: Server error. The Kinship backend may not be running.')
+  })
+
+  it('reports a backend rejection that is not a JSON object', async () => {
+    const harness = createHarness()
+    const bridge = harness.bridge
+    if (bridge === null) throw new Error('fake bridge missing')
+    bridge.dataSourcesStatus.mockResolvedValue({ ok: true, status: 200, data: 'nope' })
+
+    const value = await callTool(toolOf(harness, 'ai-mcp_get_data_sources_status'), {})
+
+    expect(value.ok).toBe(false)
+    expect(value.text).toBe('数据源状态读取失败: 后端返回的不是对象')
   })
 })

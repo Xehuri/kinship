@@ -252,6 +252,7 @@ describe('todo and MCP aliases', () => {
     tools.definitions.set('ai-mcp_send_reminder', definition('ai-mcp_send_reminder'))
     tools.definitions.set('ai-mcp_list_reminders', definition('ai-mcp_list_reminders'))
     tools.definitions.set('tts_speak', definition('tts_speak'))
+    tools.definitions.set('ai-mcp_get_data_sources_status', definition('ai-mcp_get_data_sources_status'))
     // A leftover ai_mcp server must not win over the native tools.
     tools.definitions.set('mcp__ai_mcp__send_notification', definition('mcp__ai_mcp__send_notification'))
 
@@ -263,6 +264,7 @@ describe('todo and MCP aliases', () => {
       'mcp_ai_mcp_send_reminder',
       'mcp_ai_mcp_list_reminders',
       'mcp_ai_mcp_tts_speak',
+      'mcp_ai_mcp_get_data_sources_status',
     ]) {
       expect(byName.has(alias), alias).toBe(true)
     }
@@ -270,6 +272,8 @@ describe('todo and MCP aliases', () => {
       .toContain('Alias of dsh MCP tool ai-mcp_send_notification')
     expect(byName.get('mcp_ai_mcp_tts_speak')?.description)
       .toContain('Alias of dsh MCP tool tts_speak')
+    expect(byName.get('mcp_ai_mcp_get_data_sources_status')?.description)
+      .toContain('Alias of dsh MCP tool ai-mcp_get_data_sources_status')
     expect(registration.missing()).not.toContain('mcp_ai_mcp_send_reminder')
     registration.dispose()
   })

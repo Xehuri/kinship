@@ -369,6 +369,18 @@ export class ToolAuthClient {
     return this.call('/api/reminders', 'GET')
   }
 
+  /**
+   * `GET /api/sources/status` — aggregated data-source status.
+   *
+   * The backend answers the merged catalog: per client online state, report
+   * freshness, every source's switch/config/rules, plus the server-side health
+   * rows. Failure folding is the same as every other call: the tool always gets
+   * a `ToolResult` and never an exception.
+   */
+  dataSourcesStatus(): Promise<ToolResult> {
+    return this.call('/api/sources/status', 'GET')
+  }
+
   /** `POST /api/screen/tts/speak` — synthesize and play one utterance. */
   tts(input: {
     text: string

@@ -120,6 +120,11 @@ export interface KinshipBridgeService {
   remind(input: { readonly text: string }): Promise<ToolResult>
   /** `GET /api/reminders` on the pushed backend. */
   listReminders(): Promise<ToolResult>
+  /**
+   * `GET /api/sources/status` on the pushed backend: the merged data-source
+   * status (client online state, per-source switches/config/rules, server health).
+   */
+  dataSourcesStatus(): Promise<ToolResult>
   /** `POST /api/screen/tts/speak` on the pushed backend. */
   tts(input: {
     readonly text: string
@@ -488,6 +493,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     notify: input => toolClient.notify(input),
     remind: input => toolClient.remind(input),
     listReminders: () => toolClient.listReminders(),
+    dataSourcesStatus: () => toolClient.dataSourcesStatus(),
     tts: input => toolClient.tts(input),
     reportIsolation: (report: IsolationReport) => { isolation.report(report) },
     clearIsolation: (instance: string) => { isolation.clear(instance) },
