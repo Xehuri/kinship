@@ -334,6 +334,15 @@ class DataCollectorService : Service() {
         @JvmStatic fun setDbUri(c: Context, v: String?) { if (v != null) ss(c, PS, KEY_DB_URI, v) else p(c, PS).edit().remove(KEY_DB_URI).apply() }
 
         /**
+         * Gadgetbridge 数据库是否被用户显式配置（自定义路径或 SAF content URI）。
+         *
+         * 只暴露布尔，不读也不外泄路径原文：客户端状态上报（[ClientStateReporter]）按契约
+         * 用 `db_path_present` 表达「是否配置」，路径字符串永不进入上报体（隐私硬约束）。
+         */
+        @JvmStatic fun hasCustomDbPath(c: Context) =
+            p(c, PS).contains("gadgetbridge_db_path") || p(c, PS).contains(KEY_DB_URI)
+
+        /**
          * 清空所有离线缓存目录（audio、health、perception）
          */
         @JvmStatic fun clearAllCaches(c: Context) {
@@ -594,6 +603,8 @@ class DataCollectorService : Service() {
             cm.startAll()
             startMainLoop()
             startTransportSelection()
+            // 服务启动完成：强制上报一次本机采集开关/规则/配置快照（后台线程，失败只记日志）
+            ClientStateReporter.reportIfNeeded(this, force = true)
         }
         return START_STICKY
     }
@@ -964,6 +975,9 @@ class DataCollectorService : Service() {
                     cm.enforcePermissions()
                     // 心跳：每个上传周期断言一次「存活 + 当前状态」，与感知事件一并发出
                     collectHeartbeat()
+                    // 客户端状态快照（POST /api/clients/state）：内容变化立即上报，无变化至少每
+                    // 5 分钟一次；发送在独立后台线程，失败只记日志——不落离线缓存、不阻塞主循环
+                    ClientStateReporter.reportIfNeeded(this@DataCollectorService)
                     // 统一上传：把本轮各采集器投递的感知事件一并发出（健康数据与环境音频除外）
                     flushPendingUploads()
                 } catch (e: Exception) { Timber.w("Loop: ${e.message}") }
