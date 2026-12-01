@@ -39,6 +39,7 @@
 | [dev/PROJECT_MAP.md](dev/PROJECT_MAP.md) | 目录结构与子系统地图 |
 | [dev/API.md](dev/API.md) | HTTP API 端点表 |
 | [dev/api-sources-health.md](dev/api-sources-health.md) | 数据源健康接口契约 |
+| [dev/api-sources-status.md](dev/api-sources-status.md) | 数据源状态接口契约（客户端开关/规则/配置上报 + 在线聚合 + AI 工具） |
 | [dev/DATA_FORMAT.md](dev/DATA_FORMAT.md) | 感知与健康数据格式 |
 | [dev/AUDIO_PIPELINE.md](dev/AUDIO_PIPELINE.md) | 音频采集、分段与上传链路 |
 | [dev/AI_SYSTEM.md](dev/AI_SYSTEM.md) | AI 系统架构与三层工作流 |

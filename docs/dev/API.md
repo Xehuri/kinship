@@ -5,14 +5,14 @@
 > `/docs`, `/redoc` and `/openapi.json` are not registered and return 404 — so this table can only be
 > reconciled against code, never exported from a live schema.
 >
-> **Audit date 2026-11-17**: 40 files under `backend/routers/` = 39 route modules + `__init__.py`;
-> **153 route declarations** (GET 75 · POST 73 · PUT 1 · DELETE 2 · WebSocket 2), plus the page/app
+> **Audit date 2026-11-30**: 41 files under `backend/routers/` = 40 route modules + `__init__.py`;
+> **155 route declarations** (GET 76 · POST 74 · PUT 1 · DELETE 2 · WebSocket 2), plus the page/app
 > routes defined directly in `backend/main.py`.
 
 Reproduce the counts and the raw list:
 
 ```bash
-# 39 route modules, 153 route declarations
+# 40 route modules, 155 route declarations
 ls backend/routers/*.py | grep -v __init__ | wc -l
 grep -rhoE '@[a-z_]+\.(get|post|put|delete|patch|websocket)\(' backend/routers/*.py | wc -l
 
@@ -20,7 +20,7 @@ grep -rhoE '@[a-z_]+\.(get|post|put|delete|patch|websocket)\(' backend/routers/*
 grep -n 'APIRouter(prefix' backend/routers/*.py
 grep -n 'app.include_router' backend/main.py
 
-# raw list (one-line decorators only: 144 of the 153; the rest are WebSocket,
+# raw list (one-line decorators only: 146 of the 155; the rest are WebSocket,
 # draft_router and one multi-line decorator in model_config.py)
 grep -rhoE '@router\.(get|post|put|delete|patch)\("[^"]*"' backend/routers/*.py | wc -l
 ```
@@ -290,6 +290,13 @@ Auth column codes:
 | Method | Path | Purpose | Auth | Notes |
 | --- | --- | --- | --- | --- |
 | GET | `/api/sources/health` | Six-source health snapshot | bearer | Contract: [api-sources-health.md](api-sources-health.md). Errors use `{"detail": ...}`, not the project envelope |
+
+## `source_status.py` — 2 routes (mounted under `/api`)
+
+| Method | Path | Purpose | Auth | Notes |
+| --- | --- | --- | --- | --- |
+| POST | `/api/clients/state` | Client (phone/PC) report of every collection switch, rule and config snapshot | bearer | Contract: [api-sources-status.md](api-sources-status.md). 64 KiB body cap, sensitive keys stripped, `503` when the state file cannot be written |
+| GET | `/api/sources/status` | Merged data-source status: clients online, per-source switch/config/rules, server health/services/AI runtime | bearer | 5 s per-user cache; one failing collector degrades that source to `unknown`; `{"detail": ...}` errors |
 
 ## `services_status.py` — 3 routes (mounted under `/api`)
 

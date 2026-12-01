@@ -117,6 +117,13 @@
       "language": "zh"
     },
     {
+      "path": "dev/api-sources-status.md",
+      "title": "数据源状态接口",
+      "audience": "contributor",
+      "status": "ready",
+      "language": "zh"
+    },
+    {
       "path": "dev/DATA_FORMAT.md",
       "title": "数据格式",
       "audience": "contributor",

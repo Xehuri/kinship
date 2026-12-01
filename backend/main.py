@@ -51,6 +51,7 @@ from routers.pc_sensor_download import router as pc_sensor_download_router
 from routers.preview import router as preview_router
 from routers.phi4_api import router as phi4_router
 from routers.sources import router as sources_router
+from routers.source_status import router as source_status_router
 from routers.services_status import router as services_status_router
 from routers.system_config import draft_router as system_config_draft_router
 from routers.system_config import router as system_config_router
@@ -908,6 +909,7 @@ app.include_router(preview_router)
 app.include_router(phi4_router)
 app.include_router(pc_sensor_download_router)
 app.include_router(sources_router, prefix="/api")
+app.include_router(source_status_router, prefix="/api")
 app.include_router(p2p_router.router)
 app.include_router(system_config_router)
 app.include_router(system_config_draft_router)
