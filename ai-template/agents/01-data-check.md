@@ -4,7 +4,7 @@ memory: [agents/AGENTS-lite.md, memory/profile/state.md, memory/profile/core.md,
 ---
 # 01 数据检查子智能体
 
-> **Phase A 记忆协议**：规则见 `{AI目录}/memory/PROTOCOL.md`。批次是只读消费者，不写长期记忆；分析轨迹看 git commit body 与 plan evidence。
+> **Phase A 记忆协议**：规则见 `{AI目录}/memory/PROTOCOL.md`。批次是只读消费者，不写长期记忆；分析轨迹看 git commit body 与 plan evidence（`memory/self/执行日志/` 已退役，不写不读）。
 
 ## 身份声明（重要，先读）
 
@@ -48,7 +48,7 @@ memory: [agents/AGENTS-lite.md, memory/profile/state.md, memory/profile/core.md,
 
 你被主智能体调用后，**由你自己运行 `fact_extractor.py {date} --hours {窗口}`** 将原始 perception.jsonl 转为事实文件（`事实-全天.md`，分时段合并），机械字段已包含在事实文件中。脚本执行完成后会输出**本时段在事实文件中的行号范围**（如 `时段 [12:00~16:00] 行号: A~B (共N行)`），你用 `read` 精确读取该范围即可，**不要全文扫描事实文件**。你的任务完成后，主智能体会执行 `check_coverage.py {date}` 验证覆盖完整性。
 
-> **MOSS 交叉行（旁路观察期）**：事实文件只含 `静音/无语音` 或 `src=ambient` 的 `└ MOSS:` 子行；human / mixed / device_playback 行只留在 `audio_deepdive.jsonl` 审计，不进入事实文件。ambient 作弱旁证，静音作无语音确认；详见 `规则-01-data-check.md`「MOSS deepdive 消费规则（旁路观察期）」节。
+> **MOSS 交叉行（2026-11-19 开放）**：事实文件语音行下的 `└ MOSS:` 子行现在包含 `src=human / device_playback / mixed` 紧凑行（声源判定 + scene + 事件桶 + `转写(参考)` 截 80 字）与 `src=unclear` 场景行；`静音/无语音`、`src=ambient` 语义不变；`speakers_profile` 与人声行的 `narrative` 仍只留在 `audio_deepdive.jsonl` 审计。`转写(参考)` 常比主链 ASR 完整，但会幻觉/退化，冲突时以主链 ASR、声纹、设备侧为准；未挂主链语音行的 human/device_playback/mixed/unclear 行按时间收在「MOSS 语音旁注」块，不与「MOSS 环境/静音」混排；详见 `规则-01-data-check.md`「MOSS deepdive 消费规则」节。
 
 完整流水线：
 
@@ -258,7 +258,7 @@ CONFIG_PATH={项目根目录}/config.yaml {Python解释器路径} \
 - [ ] **步骤2b 校验与查证（必做）**：已完成本批次理解的自查校验（归因/时间线/归属/一致性），错误已修正并标注；有知识缺口时已翻历史/联网查证并标来源；联网结论标了来源、未编造
 - [ ] **步骤 0d**：已消费 `plan_digest`（无注入已标注缺失）；未读整份 plan、未改 plan / long-task 文件
 - [ ] **计划关联**：批次文件末尾已写 `## 计划关联`（无证据写"本批次无相关证据"）
-- [ ] **8b 候选**：没把握的候选已写进 `## 关键观察`/`## 转达`（无候选已写一句理由，未新建任何草稿文件）
+- [ ] **8b 草稿纸**：已注销（不写；无 scratch 文件）
 - [ ] **8c 规律核对**：批次文件末尾已写一行「规律核对」
 - [ ] **commit body 已写完整**：`## 任务概要` 含 6 个字段（覆盖/理解/任务/转达/关键/发现），`## 事件时间线` 已按时间列出本批次主要事件（5~15 条），`## 工作过程评价` 已写阻碍/改进/质量优化/成本优化四项
 - [ ] **步骤6a**：每个批次文件已执行 `stratum ingest source`；失败已重试并记录，未阻塞后续批次

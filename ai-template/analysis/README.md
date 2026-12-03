@@ -28,6 +28,8 @@
 |------|------|
 | `query_chatlog.py` | 按时间窗查询会话记录；带 `--list-sessions`，会话缓存写 `{AI目录}/memory/self/chatlog-cache.json`，原始输出归档到 `data/cache/chatlog_tmp/` |
 | `query_session_stats.py <session_id> [--json]` | 会话请求数、token、花费估算与工具调用统计；价格表可用 `--price-file` 覆盖 |
+| `query_pc_preview.py --date YYYY-MM-DD [--from HH:MM] [--to HH:MM] [--process X] [--title X] [--url X] [--grep RE] [--mode entries\|spans\|frames\|facts\|image]` | 查询 PC 预览帧（`pc_preview.jsonl` 的进程/标题/URL/正文），可穿插事实文件、输出截图路径 |
+| `memory_gaps.py [--root <项目根>] [--since YYYY-MM-DD] [--json]` | 检查「复盘已跑但 ledger 未收割」的记忆缺口；0=无缺口，1=有缺口（ledger 写入幂等，可重跑） |
 | `session_context.py --list` 或 `--session-id` | 只读 OpenCode 数据库，列子会话、导出处理时间线、抽取已发通知 |
 | `audit_collector.py {date} [--out 文件]` | 夜间审计机械采集器，按域输出 PASS/FAIL/WARN/SKIP，退出码 0/1/2 |
 | `watch_opencode_session.py <session_id>` | 轮询 OpenCode 会话直到安静，适合长任务收尾 |

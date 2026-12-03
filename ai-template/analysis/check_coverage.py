@@ -7,9 +7,9 @@
 比较 perception.jsonl 中最晚事件时间和 理解.md 中最晚时段时间。
 
 用法:
-    python {AI目录}/analysis/check_coverage.py <日期>
-    python {AI目录}/analysis/check_coverage.py <日期> --json
-    python {AI目录}/analysis/check_coverage.py <日期> --quiet
+    python ai/analysis/check_coverage.py <日期>
+    python ai/analysis/check_coverage.py <日期> --json
+    python ai/analysis/check_coverage.py <日期> --quiet
 
 退出码:
     0 = 通过 (覆盖完整)
@@ -64,12 +64,12 @@ def format_time(seconds):
     return f"{h:02d}:{m:02d}:{s:02d}"
 
 
-def get_raw_time_range(date_str, base_dir=_DEFAULT_DATA_DIR, verbose=False):
+def get_raw_time_range(date_str, base_dir='ai/data/daily', verbose=False):
     """从 perception.jsonl 获取最早和最晚事件时间
 
     perception.jsonl 每行一个JSON对象, 包含 t 字段 (HH:MM:SS 格式)。
 
-    跨午夜溢出处理（历史修复）:
+    跨午夜溢出处理 (2026-09-22 新增):
     后端按"接收时刻"分区落盘, 午夜后补传的事件 t 仍是前一日 23:xx, 会落在
     次日文件的行首; 其秒数远大于当日真实起点, 会污染 max (表现为
     "原始数据 00:00:47 ~ 23:59:51" 这类假的全天覆盖)。处理两步:
@@ -264,7 +264,7 @@ def merge_understood_slots(slots):
 
 
 # ---- 7 检查点契约 (2026-10-27) ----
-# 与 {AI目录}/data/plan/coverage.yaml 的 merged_7 对齐。cov-00 排在今日计划里,
+# 与 ai/data/plan/coverage.yaml 的 merged_7 对齐。cov-00 排在今日计划里,
 # 实际读取的是前一天 22:00~00:00 的数据。
 CHECKPOINT_WINDOWS = {
     'cov-00': ('22:00', '00:00'),
@@ -314,7 +314,7 @@ def validate_profile(profile):
         profile: 检查点 mapping, 或含 'checkpoints' 的 profile dict。
             每个检查点只需 'window' ('HH:MM~HH:MM'); cov-00 另需
             target_date 为 previous_day/yesterday 才视为指向昨天。
-            与 {AI目录}/data/plan/coverage.yaml 的 merged_7 结构一致。
+            与 ai/data/plan/coverage.yaml 的 merged_7 结构一致。
 
     Returns:
         dict: {
@@ -388,7 +388,7 @@ def validate_profile(profile):
     }
 
 
-def get_understood_last_time(date_str, base_dir=_DEFAULT_DATA_DIR):
+def get_understood_last_time(date_str, base_dir='ai/data/daily'):
     """从理解文件获取最晚理解时段结束时间
 
     理解文件命名支持两种模式:
@@ -468,7 +468,7 @@ def check_data_completeness(raw_first_seconds, raw_last_seconds, date_str):
     return True, None
 
 
-def check_internal_gaps(date_str, base_dir=_DEFAULT_DATA_DIR, raw_first_seconds=None, raw_last_seconds=None):
+def check_internal_gaps(date_str, base_dir='ai/data/daily', raw_first_seconds=None, raw_last_seconds=None):
     """检查理解文件内部是否有缺口
 
     解析理解文件中所有时段，检查：
@@ -501,7 +501,7 @@ def check_internal_gaps(date_str, base_dir=_DEFAULT_DATA_DIR, raw_first_seconds=
     slots = merge_understood_slots(slots)
 
     # 检查从原始数据开始到第一个时段的缺口
-    # >= 而非 >：缺口正好 2 小时也算漏（边界值 7200s 曾被漏报）
+    # >= 而非 > : 缺口正好2小时也算漏 (2026-09-24 切换日 12:00~14:00 恰卡 7200s 边界被漏报, 用户指出)
     gap_threshold = 7200  # 2小时
     if raw_first_seconds is not None and slots[0][0] >= raw_first_seconds + gap_threshold:
         gap_start = format_time(raw_first_seconds)
@@ -509,7 +509,7 @@ def check_internal_gaps(date_str, base_dir=_DEFAULT_DATA_DIR, raw_first_seconds=
         gap_sec = slots[0][0] - raw_first_seconds
         gaps.append((gap_start, gap_end, gap_sec, '数据开始到首段理解'))
 
-    # 检查时段之间的缺口（>=：正好 2 小时也算漏，边界值 7200s 曾漏报）
+    # 检查时段之间的缺口 (>= : 正好2小时也算漏, 见 2026-09-24 12:00~14:00 卡边界漏报)
     for i in range(1, len(slots)):
         prev_end = slots[i-1][1]
         curr_start = slots[i][0]
@@ -531,7 +531,7 @@ def check_internal_gaps(date_str, base_dir=_DEFAULT_DATA_DIR, raw_first_seconds=
     return len(gaps) == 0, gaps
 
 
-def check_voice_pipeline(date_str, base_dir=_DEFAULT_DATA_DIR, grace_minutes=30):
+def check_voice_pipeline(date_str, base_dir='ai/data/daily', grace_minutes=30):
     """voice 管线自检: 音频段数 vs perception.jsonl 里的 `voice` 事件数。
 
     正常时二者近似 1:1（基线 09-22: 752 事件 / 754 个音频文件，每小时各约 33）。
@@ -557,6 +557,7 @@ def check_voice_pipeline(date_str, base_dir=_DEFAULT_DATA_DIR, grace_minutes=30)
         return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3))
 
     audio_total = 0
+    last_start = None
     for name in os.listdir(audio_dir):
         # T5: 双后缀统计（wav|flac），flac 不再被算成假缺口
         if not name.endswith(('.wav', '.flac')):
@@ -567,6 +568,8 @@ def check_voice_pipeline(date_str, base_dir=_DEFAULT_DATA_DIR, grace_minutes=30)
         if cutoff is not None and start_sec > cutoff:
             continue
         audio_total += 1
+        if last_start is None or start_sec > last_start:
+            last_start = start_sec
 
     voice_total = 0
     perception_path = os.path.join(base_dir, date_str, 'perception.jsonl')
@@ -592,12 +595,39 @@ def check_voice_pipeline(date_str, base_dir=_DEFAULT_DATA_DIR, grace_minutes=30)
 
     ratio = (voice_total / audio_total) if audio_total else None
     warn = audio_total >= 20 and (ratio is None or ratio < 0.5)
+
+    # A.20（2026-11-21 加）：音频时间轴连续性——条数 100% 不等于时间轴连续。
+    # 段名 `HHMMSS-HHMMSS`，末段的结束时刻即已落盘的最晚录音时刻；
+    # 与「本次检查时刻（当天）/ 23:59:59（往日）」比，得到尾部空隙。
+    last_end = None
+    if last_start is not None:
+        last_end = last_start  # 退化默认
+    for name in os.listdir(audio_dir):
+        if not name.endswith(('.wav', '.flac')):
+            continue
+        m = re.match(r'^(\d{2})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})', name)
+        if not m:
+            continue
+        e = int(m.group(4)) * 3600 + int(m.group(5)) * 60 + int(m.group(6))
+        if last_end is None or e > last_end:
+            last_end = e
+    if date_str == now.strftime('%Y-%m-%d'):
+        ref_sec = now_sec
+    else:
+        ref_sec = 24 * 3600 - 1
+    tail_gap_min = None
+    if last_end is not None:
+        tail_gap_min = max(0, (ref_sec - last_end)) / 60.0
+
     return {
         'audio': audio_total,
         'voice': voice_total,
         'ratio': ratio,
         'warn': warn,
         'missing': max(0, audio_total - voice_total),
+        'last_end': last_end,
+        'tail_gap_min': tail_gap_min,
+        'grace_minutes': grace_minutes,
     }
 
 
@@ -610,6 +640,14 @@ def format_voice_line(vp):
         line += f" ({vp['ratio'] * 100:.0f}%)"
     if vp['warn']:
         line += f" -> 警告: 疑似 voice 管线停摆, 约缺 {vp['missing']} 段"
+    # A.20：尾部空隙单独一行，永不影响退出码
+    last_end = vp.get('last_end')
+    tail_gap = vp.get('tail_gap_min')
+    if last_end is not None:
+        hh, mm, ss = last_end // 3600, (last_end % 3600) // 60, last_end % 60
+        line += f"；音频末段止 {hh:02d}:{mm:02d}:{ss:02d}"
+        if tail_gap is not None and tail_gap > vp.get('grace_minutes', 30):
+            line += f"，尾缺 {tail_gap:.0f} 分钟"
     return line
 
 
@@ -726,7 +764,7 @@ def main():
 
     # 计算缺口
     gap_seconds = raw_last_seconds - understood_last_seconds
-    gap_threshold = 7200  # 2 小时（>= 判定：正好 2 小时也算漏，边界漏报修正）
+    gap_threshold = 7200  # 2小时 (>= 判定: 正好2小时也算漏, 2026-09-24 边界漏报修正)
 
     if gap_seconds >= gap_threshold:
         # 漏时段

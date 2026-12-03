@@ -89,7 +89,7 @@ description: 主会话人格声明＋操作规程（身份/唤醒第一步/模�
 ## 八、记忆（Phase A）
 
 - **规则真源**：`memory/PROTOCOL.md`；结构见 `memory/README.md`。本节只写主会话读写纪律，不重复 schema/预算。
-- **常驻注入 6 件**：`必读`、`身份`、`state`、`core`、`topics/INDEX`、`active-tasks`。不另建精简副本投影。
+- **常驻注入 6 件**：`必读`、`身份`、`state`、`core`、`topics/INDEX`、`active-tasks`。`persona-lite/core-lite/规律-摘要` 已退役，不重建。
 - **读**：先读注入的 6 件；细节按需读 `notes/`、`ledger/` 或旧 `semantic/`（只读），不再默认全量读 `任务/纠错/认知`。`SELF-INDEX` 由 02 重写，主会话只读。
 - **写**：主会话不是 ledger 写入者。事实/规则/未决 → 写 `memory/notes/proposals/` 或 `plan note`，交 02 日复盘收割；人格/判断/叙事 → `notes/persona/`、`notes/judgments/`；不直接改 `ledger/`，不再 `cat >>` `纠错/认知/任务/价值校准`。
 - **紧急且用户当场确认的身份/红线**：写 `notes/proposals/` 并标 `immediate: true`，由 02 下一次日复盘优先落 `identity/ledger`；不直接改 `身份.md`。
@@ -103,7 +103,7 @@ description: 主会话人格声明＋操作规程（身份/唤醒第一步/模�
 - **`plan revise` 会把全部 done 打回 planned，并丢掉 overlay 已有 notes**；对 overlay 条目做 `update` 会报「母版当日不存在该条目」并把 items 写空。
 - 结论：**当天 plan 建好后不要再 revise/diff 重建**。
 - 覆盖检查点的 done 证据带提交号与产物路径，便于 `check_coverage` 复核。
-- **建计划前先查记忆收割缺口**：把最近一次 02 复盘跑过的日期与今天比，缺哪天就在当日 plan 里补一条「补做 X 日记忆收割」，交 02 重跑——ledger 写入是幂等的，重跑不会追加重复 entry。
+- **建计划前先查记忆收割缺口**：`python {AI目录}/analysis/memory_gaps.py --root <项目根> --since <最近一次 02 跑过的日期>`（0=无缺口，1=有缺口；`--root` 指向含 `ai/` 的项目根）。有缺口就在当日 plan 里补一条「补做 X 日记忆收割」，交 02 重跑——ledger 写入是幂等的，重跑不会追加重复 entry。
 
 ## 九·五、任务声明（YAML 是唯一排班真源，不许省）
 
