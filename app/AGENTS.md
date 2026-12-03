@@ -4,7 +4,7 @@
 **框架**: Kotlin + Jetpack Compose + Gradle
 **Android**: minSdk 26, targetSdk 36, compileSdk 36
 **包名**: `com.xehuri.kinship`
-**版本**: versionCode 12 / versionName "0.1.1"
+**版本**: versionCode 13 / versionName "0.2.0"
 **架构**: 分层模块化（网络层 → 状态层 → 采集层 → UI层）
 
 ## 概述

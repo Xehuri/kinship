@@ -760,7 +760,7 @@ async def _stop_service_plane(app: FastAPI) -> None:
 app = FastAPI(
     title="Kinship",
     description="Kinship — self-hosted personal AI companion API",
-    version="1.0.0",
+    version="0.2.0",
     lifespan=lifespan,
     docs_url=None,
     redoc_url=None,

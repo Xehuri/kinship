@@ -1,6 +1,6 @@
 {
   "name": "kinship-desktop",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Kinship 桌面端：加载远程 Web 应用并内置 PC 状态采集器",
   "author": "Xehuri",
