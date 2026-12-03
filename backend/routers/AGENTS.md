@@ -1,7 +1,7 @@
 # Routers - API 路由层
 
-**更新时间**: 2026-11-17（核对 39 个路由文件；补登记 system_config / 四个 onboarding 子域 / clients / p2p / plan / services_status / sources 等 14 个未登记模块）
-**文件数**: 39 个路由文件（不含 `__init__.py`；`ls backend/routers/*.py | wc -l` 为 40，含 `__init__.py`。P0 删 3 死路由后 22，随后逐波新增 web_backend / health_cloud / reminders / p2p / plan / services_status / sources / system_config / system_onboarding / onboarding_{startup,storage,clients,finish,qq,xiaomi} / loom_onboarding / moss / clients，现 39）
+**更新时间**: 2026-12-03（核对 40 个路由文件；补登记 system_config / 四个 onboarding 子域 / clients / p2p / plan / services_status / sources 等 14 个未登记模块）
+**文件数**: 40 个路由文件（不含 `__init__.py`；`ls backend/routers/*.py | wc -l` 为 41，含 `__init__.py`。P0 删 3 死路由后 22，随后逐波新增 web_backend / health_cloud / reminders / p2p / plan / services_status / sources / system_config / system_onboarding / onboarding_{startup,storage,clients,finish,qq,xiaomi} / loom_onboarding / moss / clients，现 40）
 **挂载前缀**: 多数路由只设 tags，真实前缀由 main.py `include_router` 决定；部分文件自带 prefix
 
 ## 概述

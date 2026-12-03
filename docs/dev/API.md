@@ -106,7 +106,7 @@ Auth column codes:
 
 | Method | Path | Purpose | Auth | Notes |
 | --- | --- | --- | --- | --- |
-| POST | `/api/pc/sync` | PC sensor state sync (idle / locked / foreground window) | bearer | Appended to `perception.jsonl` as `_source=pc_sensor` |
+| POST | `/api/pc/sync` | PC sensor state sync (idle / locked / foreground window) | bearer | Writes `perception.jsonl` (`_source=pc_sensor`) / `pc_preview.jsonl` (`type=pc_preview`) and `screenshots/<HHMMSS>_<uid>.jpg`; response carries `preview_count` / `image_count` / `deduped_count`, and preview frames are deduped by `(agent_id, event date, frame_id)` |
 
 ## `model_config.py` — 3 routes
 

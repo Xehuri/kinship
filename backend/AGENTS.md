@@ -1,6 +1,6 @@
 # Backend - FastAPI 后端
 
-**更新时间**: 2026-11-17（核对 routers 39 个模块、services 79 个顶层 .py + 5 个子包、PUBLIC_PATHS 16 条、orchestrator 托管 kernel/moss_watcher/loom 三子进程）
+**更新时间**: 2026-12-03（核对 routers 40 个模块、services 83 个顶层 .py + 5 个子包、PUBLIC_PATHS 16 条、orchestrator 托管 kernel/moss_watcher/loom 三子进程）
 **框架**: FastAPI + Uvicorn
 **Python**: >=3.10
 
@@ -29,8 +29,8 @@ backend/
 ├── core/                # errors.py(统一异常处理) + log_setup.py(日志配置)
 ├── models.py            # Pydantic 数据模型（注意：历史 ML 权重目录 backend/models/ 已随 Wave C3 整体出库删除，权重归内核私有模型目录）
 ├── auth.py              # Token 认证系统
-├── routers/             # API 路由 (39 个模块 + __init__，2026-11-17 实测；agents_remote/tasks/scripts 已随 P0-U1 裁除)
-├── services/            # 业务服务 (79 个顶层 .py，不含 __init__；含 kernel_client.py / kernel_job_client.py / segment_channel.py 三条内核通道，health/ 多源健康包，单实现层 perception_reader.py / audio_codec.py / kernel_segment_session.py，AI 客户端 opencode_client.py / loom_client.py / dsh_client.py + ai_client_factory.py 多通道工厂；**零算法实现**)
+├── routers/             # API 路由 (40 个模块 + __init__，2026-12-03 实测；agents_remote/tasks/scripts 已随 P0-U1 裁除)
+├── services/            # 业务服务 (83 个顶层 .py，不含 __init__；含 kernel_client.py / kernel_job_client.py / segment_channel.py 三条内核通道，health/ 多源健康包，单实现层 perception_reader.py / audio_codec.py / kernel_segment_session.py，AI 客户端 opencode_client.py / loom_client.py / dsh_client.py + ai_client_factory.py 多通道工厂；**零算法实现**)
 │   ├── orchestrator/    # 子服务编排器: spec.py(注册表) / runtime.py / kernel_spec.py / moss_spec.py / loom_spec.py / child_entry.py（父死亡保护包装），main.py 经 _register_orchestrator_specs() 注册后 start_all
 │   ├── p2p/             # P2P 配对与设备通道（routers/p2p.py 的运行时）
 │   ├── qq_gateway/      # QQ 单 WS 网关（NapCat）+ SQLite inbox/outbox/read-state/water-state + IPC :8770

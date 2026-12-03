@@ -10,6 +10,14 @@ Kinship / 知己文字品牌批（2026-10-24）：产品名、作者名与公开
 
 ### 新增
 
+- **数据源状态工具链端到端上线（2026-12-01）**：
+  - 后端：`POST /api/clients/state`（schema 1、64 KiB 上限、字段级长度上限、敏感键递归剔除、`state/client_states.json` 原子写、20 客户端/30 天裁剪、写失败 503）+ `GET /api/sources/status`（合并客户端上报、数据源目录与在线判定，附六项健康、编排器服务与 AI 运行时摘要，单采集器失败降级 unknown，5 秒缓存）；契约 `docs/dev/api-sources-status.md`；25 条新用例。
+  - Android：`ClientStateReporter` 从采集主循环上报 13 个数据源的开关/规则与客户端设置，内容指纹变化或 5 分钟触发，发送失败只记日志；隐私口径剔除 token、密码、服务器地址、通知正文、剪贴板与输入内容；11 条 Robolectric 用例。
+  - PC 采集端：`client_state.build_snapshot` + `Uploader.report_client_state` 上报 9 个数据源（3 基础 + 6 预览）与预览配置，60 秒节流，401 失效 token，不进入事件队列；25 条新用例，全套 530 passed / 8 skipped。
+  - dsh 原生工具：`kinship-tools` 第五个工具 `ai_mcp_get_data_sources_status`（`client` / `detail` / `response_format`），bridge 增加 `dataSourcesStatus()`，`kinship-task-compat` 补别名；16 条新用例，391 tests / 32 files 全绿。
+  - Loom MCP 工具：`ai-template/mcp/ai_mcp.py` 新增 `get_data_sources_status`（与 dsh 同一渲染口径，缺失字段降级「未知」），真实后端调用 200，51 条离线渲染检查与 dsh 夹具逐字节一致。
+  - 提交：`ecd13e3`（后端）、`7fe64e1`（Android）、`3ee325a`（PC）、`6987095`（harness）、`a2860df`（ai-template MCP）。
+
 - **事件模式空闲兜底帧要求画面变化超过阈值、且不再附带截图（2026-11-26）**：用户实测 16:00–20:00 屏幕没动也落了 237 帧、237 张几乎相同的截图（约 19 MB；当日 426 张 / 36.6 MB 里 idle 帧占 63%，而这批帧的画面变化率最大只有 0.0052，全部低于 0.02 阈值）。根源是事件模式下的空闲兜底按固定间隔无条件落帧（`idle` 属硬触发，绕过文本 hash 去重），并且每帧都带上截图。
   - 引擎（`desktop/pc-sensor/`）：事件模式的空闲兜底只在画面变化超过阈值（`min_change_ratio`，默认 0.02）时才落帧；**事件模式下的空闲兜底帧不再附带截图**（只留文本与元数据），固定间隔模式的定时帧照常附图。
   - 桌面端：「采集设置」的兜底间隔提示补「并且只在画面有明显变化时才落帧」，「上传截图」的说明补「截图跟随窗口切换、焦点变化、画面变化等事件帧；事件模式下空闲兜底帧不附截图」；`desktop/README.md` 的「采集设置」「随帧上传截图」两条、`desktop/AGENTS.md` 的截图规则与根 `AGENTS.md` 概览同步。

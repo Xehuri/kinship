@@ -23,6 +23,7 @@
 - [3. 健康上传 API](#3-健康上传-api)
 - [4. 数据类型汇总](#4-数据类型汇总)
 - [5. MOSS 旁路数据 (audio_deepdive.jsonl)](#5-moss-旁路数据-audio_deepdivejsonl)
+- [6. PC 预览与客户端状态](#6-pc-预览与客户端状态)
 
 ---
 
@@ -724,3 +725,148 @@ MOSS 深度音频理解是 1.6.0 起可选的**旁路功能**（默认关闭，�
 | `uncertain` | string | 不确定项说明 |
 
 > 消费边界：`fact_extractor` 只把「静音/无语音」与 `source_type=ambient` 的行渲染成事实文件的 `└ MOSS:` 子行（叙事截断 120 字、单行化），其余行仅留在旁路供审计；旁路文件缺失时事实文件逐字节不变。`merge.py` 另生成 `audio_deepdive_merged.jsonl`（门读数用，不属于主数据契约）。
+
+---
+
+## 6. PC 预览与客户端状态
+
+> 「数据预览」的可选上传默认关闭（`upload_enabled`，截图另有二级开关 `upload_images_enabled`）：PC 采集引擎把每帧的文本与元数据以 `type=pc_preview` 事件投递到 `POST /api/pc/sync`，后端写 `daily/<date>/pc_preview.jsonl`（**绝不混入** `perception.jsonl`）与同级的 `daily/<date>/screenshots/`；客户端的开关/规则快照另经 `POST /api/clients/state` 落 `<DATA_DIR>/state/client_states.json`，供 `GET /api/sources/status` 聚合。契约真源见 `docs/dev/api-sources-status.md`。
+
+### 6.1 PC 预览文本与元数据 (pc_preview.jsonl)
+
+**路径**: `ai/data/daily/{YYYY-MM-DD}/pc_preview.jsonl`
+**格式**: 每行一个 JSON 对象（`\n` 分隔，增量追加）
+**写方**: `backend/services/preview_store.py` 的 `append_preview()`（由 `backend/routers/pc.py` 的 `POST /api/pc/sync` 调用，仅 `type=pc_preview`）
+
+事件行示例：
+
+```json
+{
+  "type": "pc_preview",
+  "t_iso": "2026-11-30T14:03:12+08:00",
+  "payload": {
+    "frame_id": "a1b2c3d4-1764482592000-12-7f3a",
+    "frame_local_id": "f12",
+    "ts": "2026-11-30T14:03:12+08:00",
+    "trigger": "app_switch",
+    "trigger_detail": "前台窗口切换",
+    "process": "Code.exe",
+    "title": "AGENTS.md - Visual Studio Code",
+    "url": "",
+    "text_source": "uia",
+    "text": "…（可访问性树文本）…",
+    "text_chars": 553,
+    "ocr_skip": "文本已够用：553 字 / 29 行（门槛 0 字 / 7 行）",
+    "elements": 128,
+    "change_ratio": 0.0,
+    "aligned": true,
+    "deduped_hits": 0,
+    "width": 2560,
+    "height": 1440,
+    "truncated": false
+  },
+  "_source": "pc_sensor",
+  "_agent_id": "server-pc",
+  "_agent_name": "服务器"
+}
+```
+
+字段说明（顶层字段恒有；`payload` 只保留非 null 字段，客户端上报的空串仍会保留）：
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `type` | string | 固定 `"pc_preview"` |
+| `t_iso` | string | 帧时间（ISO 8601，取引擎帧 `ts`；缺失时用服务器当前时间） |
+| `_source` | string | 固定 `"pc_sensor"` |
+| `_agent_id` / `_agent_name` | string | 上报 Agent 标识与展示名 |
+| `payload.frame_id` | string | 帧的全局唯一 uid（`<instance8>-<毫秒>-<序号>-<随机4位>`，引擎重启也不重复）；后端幂等去重键与截图文件名都用它 |
+| `payload.frame_local_id` | string | 会话内短号（如 `f12`，引擎重启从 f1 重计），仅供与桌面历史对照 |
+| `payload.ts` | string | 引擎帧时间（本地 ISO 8601，秒级） |
+| `payload.trigger` / `payload.trigger_detail` | string | 触发原因与中文明细（`manual` / `app_switch` / `window_focus` / `clipboard` / `visual_change` / `typing_pause` / `idle` 等） |
+| `payload.process` / `payload.title` | string | 前台进程名与窗口标题 |
+| `payload.url` | string | 浏览器地址（无则空串） |
+| `payload.text_source` | string | 文本来源：`uia` / `ocr` / `hybrid` / `none` |
+| `payload.text` | string | 结构化文本（树文本与 OCR 文本合并后，单条 ≤4000 字） |
+| `payload.text_chars` | int | 合并后文本字数 |
+| `payload.ocr_engine` / `payload.ocr_text` / `payload.ocr_ms` | string / string / int | 实际生效的 OCR 引擎、识别文本与耗时（毫秒） |
+| `payload.ocr_skip` | string | 本帧未跑 OCR 的中文原因（如「文本已够用：553 字 / 29 行（门槛 0 字 / 7 行）」） |
+| `payload.elements` | int | 可访问性树元素数 |
+| `payload.change_ratio` | float | 相对上一帧的画面变化率（0..1） |
+| `payload.aligned` | bool | 树文本与截图是否对齐（读取前后前台窗口未变） |
+| `payload.deduped_hits` | int | 软触发文本与上一帧相同、事件并入上一帧的次数（合并次数） |
+| `payload.width` / `payload.height` | int | 帧像素尺寸 |
+| `payload.truncated` | bool | 文本是否因单条序列化超过 16 KiB 被收缩 |
+| `payload.image_*` | — | 截图成功时只保留 `image_file` / `image_bytes` / `image_quality` / `image_sha256`（见 6.2）；引擎跳过截图时只带 `image_skip`（中文原因）；后端解码/落盘失败时带 `image_error`（事件仍照常写入） |
+
+补充规则：
+
+- **幂等去重**：后端按 (`_agent_id`, 事件日期, `payload.frame_id`) 做进程内存去重（按日分桶，每桶上限 20000，超限淘汰最旧）；重复帧不写 JSONL、不写截图，只在 `POST /api/pc/sync` 响应的 `deduped_count` 里计数，且 `count` 不含被去重的帧。
+- **不落 base64**：截图正文只在路由内存里解码一次，JSONL 行内绝不出现 `image_base64`；客户端自报的 `image_sha256` 一律丢弃，成功行由服务端按实际写入字节重算。
+- 预览条目没有 `t` 字段（与其它 PC 事件不同，只有 `t_iso`）；日期桶由原始 `t_iso` 推导，缺失或不可解析时落当天桶。
+- 写盘失败只记 warning 并返回 False，路由随后撤销该帧的幂等登记（允许上报队列重试时补写）。
+
+### 6.2 PC 预览截图 (screenshots/)
+
+**路径**: `ai/data/daily/{YYYY-MM-DD}/screenshots/<HHMMSS>_<frame_id>.jpg`
+
+| 项 | 规则 |
+| --- | --- |
+| 文件名 | `<HHMMSS>_<frame_id>.jpg`；`HHMMSS` 取事件 `t_iso` 的时分秒（缺失时退 `payload.ts`，再退服务器当前时间）；`frame_id` 为全局唯一 uid |
+| 文件名清洗 | `frame_id` 先只留 `[A-Za-z0-9_-]` 并截 32 字符，缺失时用 `noframe`；文件名再统一清洗为 `[A-Za-z0-9._-]`、≤64 字符 |
+| 重名 | `O_EXCL` 排他创建，重名依次追加 `-1` / `-2`…（防御上限 1000 次） |
+| 格式 | 仅接受 `image/jpeg`：base64 必须可解码、字节以 `FF D8 FF` 开头（JPEG 魔数） |
+| 大小 | 单张 ≤ 2 MiB；引擎侧另有三条跳过规则（原图 >1 MiB、上报队列待发 >100 条、整条事件 >2 MiB），命中写 `image_skip` 中文原因 |
+| 原子性 | 先完整写入（排他创建），写失败删除半截文件，不把残缺 JPEG 留在盘上 |
+| JSONL 落点 | 成功时行内只写 `image_file`（相对路径 `screenshots/<实际文件名>`）、`image_bytes`、`image_quality`（`full` / `thumb`）、`image_sha256` |
+
+二级开关：`upload_images_enabled` 只在 `upload_enabled` 打开后生效；事件模式的空闲兜底帧不附截图（写 `image_skip=空闲兜底帧不附截图`），固定间隔模式的定时帧照常附图。
+
+### 6.3 客户端状态快照 (client_states.json)
+
+**路径**: `<DATA_DIR>/state/client_states.json`（生产 `DATA_DIR` 为 `kinship-data/ai/data`）
+**写方**: `POST /api/clients/state`（手机与 PC 采集引擎周期上报，字段约束见契约 `docs/dev/api-sources-status.md`）
+**读方**: `GET /api/sources/status` 的聚合层（`backend/services/source_status.py`）
+
+```json
+{
+  "schema": 1,
+  "updated_at": "2026-11-30T00:45:02+08:00",
+  "clients": {
+    "alice|phone|手机": {
+      "user_id": "alice",
+      "client_type": "phone",
+      "client_id": "手机",
+      "client_name": "手机",
+      "app_version": "1.2.3",
+      "platform": "android 15",
+      "reported_at": "2026-11-30T00:45:00+08:00",
+      "received_at": "2026-11-30T00:45:02+08:00",
+      "sources": [],
+      "settings": {},
+      "rules": []
+    }
+  }
+}
+```
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `schema` | int | 固定 `1`（上报 `schema` 不为 1 时请求 400） |
+| `updated_at` | string | 最近一次写入的服务端时间（东八区 ISO） |
+| `clients` | object | 键为 `<user_id>\|<client_type>\|<client_id>`；同一键覆盖旧值 |
+| `clients[].client_type` | string | `phone` / `pc` |
+| `clients[].client_id` | string | 手机 = 设备名，PC = `agent_id`（1..64 字符；改名视为新客户端） |
+| `clients[].client_name` / `app_version` / `platform` | string | 展示名、客户端版本、平台描述（缺失时为空串） |
+| `clients[].reported_at` | string / null | 客户端自报时间；客户端时钟不可信，新鲜度只看 `received_at` |
+| `clients[].received_at` | string | 服务端接收时间（东八区 ISO，秒精度）；裁剪与淘汰都按它 |
+| `clients[].sources` | array | 数据源开关/规则快照；每项含 `id` / `name` / `group` / `enabled`（bool\|null）/ `running`（bool\|null）/ `config`（object）/ `rules`（`[{key,label,value}]`）/ `detail` |
+| `clients[].settings` | object | 客户端级配置（敏感键已剔除） |
+| `clients[].rules` | array | 客户端级规则，形制同 `sources[].rules` |
+
+留存与隐私规则：
+
+- 每用户最多保留 **20** 个客户端，按 `received_at`（同秒内按写入顺序）淘汰最旧。
+- `received_at` 超过 **30 天**的条目在每次写入时清理；损坏的 JSON / 结构异常按空处理，不影响其它客户端。
+- 写入走同目录临时文件 + `fsync` + `os.replace` 原子替换；写盘失败抛错，路由返回 503（临时不可用、客户端可重试）。
+- 敏感键递归剔除：`settings` 与每个 `sources[].config` 中，键名含 `token` / `password` / `secret` / `credential` / `private_key`（大小写不敏感、任意嵌套层级）的条目整键剔除，只记键路径 warning、不记值；通知正文、剪贴板与输入内容等隐私内容由客户端上报侧先行剔除，不进入本文件。
+- 本文件只是**聚合缓存**，不改变各客户端本地配置；数据源目录（手机 13 项、PC 9 项）由后端 `services/source_catalog.py` 定义，客户端未上报时聚合视图显示 `enabled: null`。

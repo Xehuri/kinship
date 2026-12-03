@@ -238,5 +238,5 @@ stratum status
 - [analysis/README.md](analysis/README.md) - 分析脚本清单与编写规范
 - [data/README.md](data/README.md) - 数据目录、任务与调度
 - [data/tasks/AGENTS.md](data/tasks/AGENTS.md) - 任务 YAML / Python 脚本格式
-- [mcp/ai_mcp.py](mcp/ai_mcp.py) - MCP 四个工具与提醒板工作流
+- [mcp/ai_mcp.py](mcp/ai_mcp.py) - MCP 五个工具（通知/提醒板/TTS/数据源状态）与提醒板工作流
 - [启动说明.md](启动说明.md) - systemd / launcher.py / Loom / OpenCode

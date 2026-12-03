@@ -1,6 +1,6 @@
 # Project Map
 
-> Extracted from `README.md` (2026-10-22; updated 2026-11-17). For agent-oriented routing, see `AGENTS.md`.
+> Extracted from `README.md` (2026-10-22; updated 2026-12-03). For agent-oriented routing, see `AGENTS.md`.
 
 ## Repository View
 
@@ -66,6 +66,7 @@ Private or excluded from the public tree: the AI runtime directory (default `ai/
 | 文档索引/真源矩阵 | `docs/README.md`                                                                     |
 | 首次引导/onboarding | `backend/services/onboarding_service.py`（步骤/状态 v4；preflight/startup 不再是可见步骤，统一由 `finish` 合并预检、应用草稿与就绪审计）+ `startup_validation.py` + `storage_layout.py` + `onboarding_finish.py` + `backend/routers/system_onboarding.py` / `onboarding_startup.py` / `onboarding_storage.py` / `onboarding_finish.py` / `onboarding_qq.py` / `onboarding_xiaomi.py` / `loom_onboarding.py`；前端 `frontend/mobile/src/components/onboarding/`；契约 `docs/dev/onboarding-v4-2026-10-27.md` |
 | 添加 API 端点     | `backend/routers/`，在 `backend/main.py` 注册                                      |
+| 数据源状态（客户端上报聚合） | `backend/services/source_status.py` + `client_state_store.py` + `source_catalog.py` + `backend/routers/source_status.py`（`POST /api/clients/state`、`GET /api/sources/status`）；契约 `docs/dev/api-sources-status.md` |
 | 修改业务逻辑      | `backend/services/`                                                                  |
 | 内核端点/kernel_client | `backend/services/kernel_client.py`（同步通道：speakers/cohort/preview 评分、wake_word encode、声纹探针 vp_speaker_count/vp_cohort_stats）+ `kernel_job_client.py`（作业通道：vad/asr/scene/diarize/aed/breath 分析链；重启恢复语义唯一=外层 requeue，内核侧重投死件已随 P0-U6 裁除）；内核新契约端点：`GET /v1/voiceprint/registry` 元数据快照（K1a，向量永不外带）、`DELETE /v1/artifacts/{id}` 消费即删（K2a）；内核侧端点契约见 `docs/kernel-contract.md` |
 | 脚本 Context 引擎 | `backend/services/scripts/context.py`（脚本运行时注入的 Context；旧 demo 原型已归档于 `archive/demo/`） |

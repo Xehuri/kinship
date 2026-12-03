@@ -111,7 +111,7 @@
 
 ## 运行注意事项
 
-- 前端为 3 个目录：`frontend/mobile/`（主 SPA）、`frontend/preview/`、`frontend/vaudit/`；开发 `npm run dev`（Vite proxy 到后端 HTTPS 8768），生产 `npm run build:atomic` + `npm run verify:dist` 后再原子替换 `frontend/mobile/dist/`（仅前端变更无需重启后端，后端代码/路由变更仍需重启；Android WebView Token 桥见 [android-webview-token-bridge-2026-10-25.md](../dev/android-webview-token-bridge-2026-10-25.md)）
+- 前端仓库只有 `frontend/mobile/`（主 SPA）；历史 `frontend/preview/`、`frontend/vaudit/` 目录已不在仓库，后端仍挂 `/preview/`、`/vaudit/` 静态路由（目录缺失时 404）；开发 `npm run dev`（Vite proxy 到后端 HTTPS 8768），生产 `npm run build:atomic` + `npm run verify:dist` 后再原子替换 `frontend/mobile/dist/`（仅前端变更无需重启后端，后端代码/路由变更仍需重启；Android WebView Token 桥见 [android-webview-token-bridge-2026-10-25.md](../dev/android-webview-token-bridge-2026-10-25.md)）
 - 子智能体支持多级嵌套 (parentChain 栈)，任何层级可继续打开子智能体列表
 - 会话 Token 用量显示: 双路径更新 (SSE `info.tokens` 实时 + API 消息历史加载)
 - `USE_MOCK_DATA` 开关位于 `frontend/mobile/src/composables/useMockData.ts`，生产部署时改为 `false`
@@ -146,7 +146,7 @@
   - dsh Web **3080**（`127.0.0.1`，`axeuh-dsh` 的网页入口；本机生产在跑）
   - Loom 助手 **5100**（`127.0.0.1`；仅 `ai_backend: loom` 时由后端编排器作为受管子进程托管。本机生产当前 `ai_backend: dsh`，5100 无监听，systemd `axeuh-loom` 为 `failed`/`disabled`，只作回滚用）
   - MOSS serve **8100**（`127.0.0.1` 仅回环，systemd `axeuh-moss` 常驻**卡2（3060 Ti, x1 转接）fp8 量化**，`--max-num-seqs 1` 串行化；不归编排器）。MOSS watcher **没有自己的端口**，它是后端 `moss_watcher` 受管子进程，随 `axeuh-health` 起停
-  - PC 感知采集器 **18888**（Windows PC 本机 HTTP，不在 Ubuntu 主机监听）
+  - PC 感知采集器 **无本机端口**（桌面端经 stdio JSON-RPC 拉起内置引擎，不监听 HTTP）
   - QQ 网关 **8770**（`127.0.0.1`，后端进程内；生产已启用）
   - 音频内核 **127.0.0.1:动态端口**（`--port 0` spawn，实际端口记录在 `backend/data/kernel_state/kernel.pid` pidfile，非固定）
   - 本地 LLM **8000**（`127.0.0.1`，可选，systemd `vllm-27b`；本机当前未运行）、音频工作台 **8790**（可选的本机工具，本仓不含该工具，按需自备）、Vite dev **5173**（仅前端开发时）
